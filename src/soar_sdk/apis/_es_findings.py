@@ -77,6 +77,41 @@ def _get_runtime_es_context() -> tuple[str, str | SecretStr] | None:
     return cast(tuple[str, str | SecretStr] | None, context)
 
 
+def _get_runtime_es_transport() -> httpx2.BaseTransport | None:
+    """Read the bundle-owned ES transport on demand; None means a direct connection.
+
+    Runtimes that route sandbox ES traffic through a gateway define
+    ``es_poll_api.get_es_transport()``. Older bundles and classic SOAR lack it.
+    A failing or invalid transport never falls back to a direct connection.
+    """
+    bridge = None
+    try:
+        bridge = import_module("es_poll_api")
+    except ModuleNotFoundError as error:
+        if error.name == "es_poll_api":
+            return None
+    except Exception:
+        bridge = None
+    if bridge is None:
+        raise FindingConfigurationError("ES polling runtime could not be loaded.")
+    transport: object = False
+    with suppress(Exception):
+        factory = getattr(bridge, "get_es_transport", None)
+        if factory is None:
+            return None
+        transport = factory()
+    if transport is not None and not isinstance(transport, httpx2.BaseTransport):
+        raise FindingConfigurationError("ES polling transport could not be loaded.")
+    return transport
+
+
+def _discard_transport(transport: httpx2.BaseTransport | None) -> None:
+    """Release a runtime transport that no client took ownership of."""
+    if transport is not None:
+        with suppress(Exception):
+            transport.close()
+
+
 def _normalize_legacy_dashboard(dashboard: Any) -> Any:  # noqa: ANN401
     """Preserve the app-qualified dashboard identity and token assignments."""
     if not isinstance(dashboard, Mapping) or "dashboard" in dashboard:
@@ -156,6 +191,7 @@ def _create_es_finding(
     token: str | SecretStr,
     timeout: float = _ES_FINDING_TIMEOUT,
     client: httpx2.Client | None = None,
+    transport: httpx2.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Create one finding and return the validated ES response dictionary.
 
@@ -168,6 +204,8 @@ def _create_es_finding(
             Used only for this call, never stored on the API instance.
         timeout: Positive HTTP timeout in seconds; defaults to 30.
         client: Optional connection pool owned by a direct bulk request.
+        transport: Optional runtime transport for the call's own client. The call
+            owns and closes it; a bulk ``client`` already owns the batch's.
 
     Raises:
         FindingValidationError: Invalid payload or ES validation rejection.
@@ -186,6 +224,7 @@ def _create_es_finding(
             _normalize_legacy_finding(finding)
         ).model_dump_json(by_alias=True, exclude_none=True)
     if payload is None:
+        _discard_transport(transport)
         raise FindingValidationError("Invalid ES finding payload.")
 
     secret = token.get_secret_value() if isinstance(token, SecretStr) else token
@@ -207,6 +246,7 @@ def _create_es_finding(
         or not isinstance(timeout, int | float)
         or not 0 < timeout < float("inf")
     ):
+        _discard_transport(transport)
         raise FindingConfigurationError("Invalid ES URL, token, or timeout.")
 
     if url.path in {"", "/"}:
@@ -218,11 +258,13 @@ def _create_es_finding(
         with (
             nullcontext(client)
             if client is not None
-            else httpx2.Client(timeout=timeout, follow_redirects=False)
-        ) as transport:
+            else httpx2.Client(
+                timeout=timeout, follow_redirects=False, transport=transport
+            )
+        ) as session:
             # Building the request directly also keeps any response cookies
             # from being sent on subsequent creates in the shared pool.
-            headers = transport.headers.copy()
+            headers = session.headers.copy()
             headers["Authorization"] = f"Bearer {secret}"
             headers["Content-Type"] = "application/json"
             request = httpx2.Request(
@@ -231,7 +273,7 @@ def _create_es_finding(
                 content=payload,
                 headers=headers,
             )
-            response = transport.send(request)
+            response = session.send(request)
     except httpx2.TimeoutException:
         failure = FindingTimeoutError("ES finding creation timed out.")
     except httpx2.RequestError as error:
@@ -286,22 +328,34 @@ def _create_es_finding(
 
 
 def _create_es_findings_bulk(
-    findings: Sequence[Mapping[str, Any]], *, base_url: str, token: str | SecretStr
+    findings: Sequence[Mapping[str, Any]],
+    *,
+    base_url: str,
+    token: str | SecretStr,
+    transport: httpx2.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Use single POSTs and preserve the classic bulk envelope with ordered results.
 
     The ES bulk endpoint can reorder successful IDs and omits input indexes.
     Individual requests preserve finding identity for attachment linking.
+    A runtime ``transport`` is owned by the batch's one client and closed with
+    it, so it must accept concurrent requests from the worker pool.
     """
     indexed_findings = enumerate(findings)
 
     def create(
-        item: tuple[int, Mapping[str, Any]], client: httpx2.Client | None = None
+        item: tuple[int, Mapping[str, Any]],
+        client: httpx2.Client | None = None,
+        transport: httpx2.BaseTransport | None = None,
     ) -> FindingCreateResult:
         index, finding = item
         try:
             response = _create_es_finding(
-                finding, base_url=base_url, token=token, client=client
+                finding,
+                base_url=base_url,
+                token=token,
+                client=client,
+                transport=transport,
             )
         except FindingAPIError as error:
             return FindingCreateResult(
@@ -317,8 +371,11 @@ def _create_es_findings_bulk(
             )
         return FindingCreateResult(index=index, finding_id=response["finding_id"])
 
-    if len(findings) < 2:
-        results = [create(item) for item in indexed_findings]
+    if not findings:
+        _discard_transport(transport)
+        results = []
+    elif len(findings) < 2:
+        results = [create(item, transport=transport) for item in indexed_findings]
     else:
         workers = min(len(findings), _MAX_CONCURRENT_FINDING_CREATES)
         executor = ThreadPoolExecutor(max_workers=workers)
@@ -328,6 +385,9 @@ def _create_es_findings_bulk(
             limits=httpx2.Limits(
                 max_connections=workers, max_keepalive_connections=workers
             ),
+            # A runtime transport manages its own pooling; the worker count
+            # still bounds concurrent requests.
+            transport=transport,
         )
 
         def close_batch() -> None:

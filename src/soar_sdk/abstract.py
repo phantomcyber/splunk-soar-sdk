@@ -27,6 +27,7 @@ from soar_sdk.apis._es_findings import (
     _create_es_finding,
     _create_es_findings_bulk,
     _get_runtime_es_context,
+    _get_runtime_es_transport,
 )
 from soar_sdk.apis.artifact import Artifact
 from soar_sdk.apis.attachments import Attachments
@@ -122,6 +123,20 @@ class SOARClient(Generic[SummaryType]):
         """
         return _get_runtime_es_context()
 
+    def _get_es_finding_transport(self) -> httpx2.BaseTransport | None:
+        """Resolve the transport carrying the current execution's ES requests.
+
+        Read once per direct ES operation, right after the ES context. By default
+        this reads the ingestion bundle's optional ``es_poll_api.get_es_transport()``;
+        None (or a bundle without it) connects to the ES URL directly. Runtime
+        adapters may override it alongside ``_get_es_finding_context``. Each call
+        must return a transport the SDK may own: its client closes it after the
+        operation, and bulk operations share it across concurrent workers. An
+        adapter that cannot supply its transport must raise
+        FindingConfigurationError rather than returning None.
+        """
+        return _get_runtime_es_transport()
+
     MAX_BULK_FINDINGS = 25
 
     def create_finding(self, finding: dict[str, Any]) -> dict[str, Any]:
@@ -150,7 +165,12 @@ class SOARClient(Generic[SummaryType]):
         es_context = self._get_es_finding_context()
         if es_context is not None:
             base_url, token = es_context
-            return _create_es_finding(finding, base_url=base_url, token=token)
+            return _create_es_finding(
+                finding,
+                base_url=base_url,
+                token=token,
+                transport=self._get_es_finding_transport(),
+            )
         response = self.post(
             "/rest/enterprise_security/findings", json=finding, timeout=30.0
         )
@@ -192,7 +212,12 @@ class SOARClient(Generic[SummaryType]):
                     "SOAR container IDs are unsupported for direct ES finding creation."
                 )
             base_url, token = es_context
-            return _create_es_findings_bulk(findings, base_url=base_url, token=token)
+            return _create_es_findings_bulk(
+                findings,
+                base_url=base_url,
+                token=token,
+                transport=self._get_es_finding_transport(),
+            )
         if not findings:
             return {
                 "status": "success",

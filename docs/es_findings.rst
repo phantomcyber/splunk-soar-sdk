@@ -114,6 +114,27 @@ through ``RuntimeCredentials.current()``; it performs no credential retrieval or
 refresh. Missing context or a broken bridge becomes a safe
 ``FindingConfigurationError``, with no silent proxy fallback.
 
+Bundles that route sandbox ES traffic through a gateway may also define
+``es_poll_api.get_es_transport()``, returning an ``httpx2.BaseTransport`` or
+``None``. The protected ``SOARClient._get_es_finding_transport()`` hook reads it
+once per direct operation, right after the context, and every direct ES client
+then sends through it. URL construction, the bearer token, timeouts, disabled
+redirects and error mapping are unchanged. Each call must return a transport
+the SDK may own: the operation's client closes it, and bulk creation shares it
+across up to five concurrent workers, so it must be thread-safe. Without the
+function, or when it returns ``None``, the SDK connects to ``base_url``
+directly. A failing function or a non-transport result becomes a
+``FindingConfigurationError``; the SDK never falls back to a direct connection.
+Runtime adapters that override ``_get_es_finding_context`` may override this
+hook too.
+
+Runtimes may read ``soar_sdk.apis.ES_RUNTIME_TRANSPORT_PROTOCOL`` (currently
+``1``) to know that the SDK will call ``get_es_transport()``; for example, to
+choose between gateway and direct-connection contexts. The integer increases
+only on incompatible changes to this contract. ``soar_sdk.apis`` is imported
+before any ES context is read, so the marker is already in ``sys.modules``
+when ``get_es_context()`` runs.
+
 During direct polling, ``OnESPollParams.base_url`` and ``access_token`` expose
 the runtime context as read-only properties; ``access_token`` is a ``SecretStr``.
 Their backing values are private attributes, excluded from manifests, model

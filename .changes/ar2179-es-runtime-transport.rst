@@ -1,0 +1,1 @@
+* Feature: Send direct ES finding requests through a runtime-supplied ``es_poll_api.get_es_transport()`` transport when the ingestion bundle defines one; runtimes can detect support via ``soar_sdk.apis.ES_RUNTIME_TRANSPORT_PROTOCOL``.

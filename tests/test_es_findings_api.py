@@ -700,8 +700,10 @@ def test_direct_bulk_bounds_concurrency_and_preserves_input_order(mocker):
     active = peak = 0
     completed = []
 
-    def create(finding, *, base_url, token, client):
+    def create(finding, *, base_url, token, client, transport):
         nonlocal active, peak
+        # The pooled client owns any runtime transport for the whole batch.
+        assert transport is None
         index = finding["index"]
         with lock:
             active += 1
@@ -763,6 +765,8 @@ def test_direct_bulk_uses_one_client_and_does_not_replay_response_cookies(mocker
         )
 
     def client_factory(**kwargs):
+        # Without a runtime transport the pool keeps httpx2's own connection.
+        assert kwargs.pop("transport") is None
         client = client_class(transport=httpx2.MockTransport(respond), **kwargs)
         used_clients.append(client)
         return client
