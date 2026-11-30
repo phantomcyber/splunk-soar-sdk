@@ -106,6 +106,14 @@ class UvLock(BaseModel):
             wheel_313 = package.resolve_py313() if "3.13" in python_versions else None
             wheel_315 = package.resolve_py315() if "3.15" in python_versions else None
 
+            if (
+                wheel_313 is not None
+                and wheel_315 is not None
+                and wheel_313 != wheel_315
+                and UvPackage.can_reuse_stable_abi(wheel_313, wheel_315)
+            ):
+                wheel_315 = wheel_313.model_copy()
+
             prefix = "shared" if not resolve_both or wheel_313 == wheel_315 else None
 
             if wheel_313:
