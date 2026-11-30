@@ -40,9 +40,11 @@ def test_as_datatype_invalid_types(invalid_type):
     [
         ("string", str),
         ("password", str),
+        ("encrypted", str),
+        ("ENCRYPTED", str),
         ("file", str),
         ("python_script", str),
-        ("numeric", float),
+        ("numeric", int),
         ("boolean", bool),
     ],
 )

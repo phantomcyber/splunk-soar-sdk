@@ -94,7 +94,7 @@ def test_generate_asset_definition(app_meta, tmp_path):
             "    username: str = AssetField(description='The username for the application')",
             "    color: str | None = AssetField(default='blue', value_list=['red', 'green', 'blue'])",
             "    timezone: ZoneInfo | None = AssetField(default=ZoneInfo('UTC'))",
-            "    number: float | None = AssetField(default=42)",
+            "    number: int | None = AssetField(default=42)",
             "    boolean: bool | None = AssetField(default=True)",
             "    parser: str = AssetField(is_python_script=True)",
             "    underscore: str | None = AssetField(alias='_underscore')",
@@ -211,7 +211,13 @@ def test_convert_cli_round_trips_legacy_metadata(
         "python_version": "3.9, 3.13",
         "configuration": {
             "api_key": {"data_type": "password", "required": True},
+            "encrypted_key": {"data_type": "encrypted", "category": "connectivity"},
             "host": {"data_type": "string", "category": "connectivity"},
+            "port": {
+                "data_type": "numeric",
+                "default": "443",
+                "category": "connectivity",
+            },
             "action_setting": {"data_type": "string", "category": "action"},
             "ingest_setting": {"data_type": "string", "category": "ingest"},
         },
@@ -224,6 +230,7 @@ def test_convert_cli_round_trips_legacy_metadata(
                 "read_only": False,
                 "parameters": {
                     "password": {"data_type": "password"},
+                    "encrypted_input": {"data_type": "encrypted"},
                     "item_id": {"data_type": "numeric"},
                 },
                 "output": [
@@ -231,6 +238,10 @@ def test_convert_cli_round_trips_legacy_metadata(
                         "data_path": "action_result.data.*.ticket_url",
                         "data_type": "string",
                         "contains": ["url"],
+                    },
+                    {
+                        "data_path": "action_result.data.*.item_count",
+                        "data_type": "numeric",
                     },
                 ],
             }
@@ -271,9 +282,15 @@ def test_convert_cli_round_trips_legacy_metadata(
     configuration = manifest["configuration"]
     assert configuration["api_key"]["data_type"] == "password"
     assert configuration["api_key"]["required"] is True
+    assert configuration["encrypted_key"]["data_type"] == "password"
+    assert configuration["port"]["data_type"] == "numeric"
+    assert type(configuration["port"]["default"]) is int
+    assert configuration["port"]["default"] == 443
     assert {name: field["category"] for name, field in configuration.items()} == {
         "api_key": "connectivity",
+        "encrypted_key": "connectivity",
         "host": "connectivity",
+        "port": "connectivity",
         "action_setting": "action",
         "ingest_setting": "ingest",
     }
@@ -281,14 +298,20 @@ def test_convert_cli_round_trips_legacy_metadata(
     assert action["action"] == "detonate file"
     assert action["identifier"] == "submit_file"
     assert action["parameters"]["password"]["data_type"] == "password"
+    assert action["parameters"]["encrypted_input"]["data_type"] == "password"
     assert action["parameters"]["item_id"]["data_type"] == "numeric"
 
     processor = ManifestProcessor(str(manifest_path), str(output_dir))
     app = processor.import_app_instance(processor.load_toml_app_meta())
+    assert type(app.asset_cls.model_validate({"api_key": "", "port": 443}).port) is int
     [action_meta] = app.actions_manager.get_actions_meta_list()
     params = action_meta.parameters.model_validate({"item_id": 1042})
     assert type(params.item_id) is int
     assert params.item_id == 1042
+    output = action_meta.output.model_validate(
+        {"ticket_url": "https://example.com", "item_count": 3}
+    )
+    assert type(output.item_count) is int
 
 
 def test_convert_cli_updates_py_versions(runner, tmp_path, app_meta):
