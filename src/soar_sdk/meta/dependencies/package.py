@@ -92,9 +92,8 @@ class UvPackage(BaseModel):
 
         return compatible
 
-    def _is_python_compatible(
-        self, wheel: UvWheel, target_python: str, abi: str
-    ) -> bool:
+    @staticmethod
+    def _is_python_compatible(wheel: UvWheel, target_python: str, abi: str) -> bool:
         """Check if a wheel is compatible with the target Python version.
 
         For abi3 wheels, the Python tag indicates minimum version (e.g., cp311-abi3 works with Python ≥3.11).
@@ -211,3 +210,27 @@ class UvPackage(BaseModel):
                 "py3",  # Source wheel for any Python 3.x
             ],
         )
+
+    @classmethod
+    def can_reuse_stable_abi(
+        cls, py313: DependencyWheel, py315: DependencyWheel
+    ) -> bool:
+        """Check whether both architectures can use the same stable-ABI wheels."""
+        for older, newer in (
+            (py313.wheel, py315.wheel),
+            (py313.wheel_aarch64, py315.wheel_aarch64),
+        ):
+            if older is newer:
+                continue
+            if (
+                older is None
+                or newer is None
+                or "abi3" not in older.abi_tags
+                or "abi3" not in newer.abi_tags
+                or "cp315" in newer.abi_tags
+                or not set(newer.platform_tags).issubset(older.platform_tags)
+                or not cls._is_python_compatible(older, "cp315", "abi3")
+            ):
+                return False
+
+        return True
