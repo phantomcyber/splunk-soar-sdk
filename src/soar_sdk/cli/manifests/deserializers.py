@@ -33,7 +33,7 @@ from soar_sdk.cli.utils import NormalizationResult, normalize_field_name
 from soar_sdk.compat import PythonVersion, remove_when_soar_newer_than
 from soar_sdk.meta.actions import ActionMeta
 from soar_sdk.meta.app import AppMeta
-from soar_sdk.meta.datatypes import to_python_type
+from soar_sdk.meta.datatypes import PASSWORD_DATATYPES, to_python_type
 from soar_sdk.params import Param, Params
 
 
@@ -91,7 +91,9 @@ class AppMetaDeserializer:
             if "default" not in spec:
                 continue
             if spec["data_type"] == "numeric":
-                spec["default"] = float(spec["default"])
+                spec["default"] = pydantic.TypeAdapter(int | float).validate_python(
+                    spec["default"]
+                )
             if spec["data_type"] == "boolean":
                 spec["default"] = bool(spec["default"])
 
@@ -232,7 +234,7 @@ class ActionDeserializer:
         """Create a parameter field from a parameter specification."""
         # Get the Python type from data_type
         data_type = param_spec.get("data_type", "string").lower()
-        python_type = int if data_type == "numeric" else to_python_type(data_type)
+        python_type = to_python_type(data_type)
 
         # Create Param field with all the metadata
         param_field = Param(
@@ -243,7 +245,7 @@ class ActionDeserializer:
             value_list=param_spec.get("value_list"),
             cef_types=param_spec.get("contains"),  # 'contains' maps to 'cef_types'
             allow_list=param_spec.get("allow_list", False),
-            sensitive=(data_type == "password"),
+            sensitive=data_type in PASSWORD_DATATYPES,
             alias=param_spec.get("alias"),
         )
 

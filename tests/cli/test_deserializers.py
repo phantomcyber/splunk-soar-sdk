@@ -791,7 +791,7 @@ def test_complex_output_specification():
     class ComplexActionDetails(ActionOutput):
         message: str
         error: ErrorMessage
-        total: float
+        total: int
         users: list[ComplexActionUser]
         stupid_nested: list[list[list[list[list[NestedData]]]]]
 
@@ -809,7 +809,7 @@ def test_complex_output_specification():
             {
                 "message": "Operation completed",
                 "error": {"code": 0, "message": "No error"},
-                "total": 100.0,
+                "total": 100,
                 "users": [
                     {"name": "user1", "contrived": [["a", "b", "c"], ["d", "e", "f"]]},
                     {"name": "user2", "contrived": []},
@@ -819,7 +819,7 @@ def test_complex_output_specification():
             {
                 "message": "Another operation",
                 "error": {"code": 0, "message": "No error"},
-                "total": 200.0,
+                "total": 200,
                 "users": [{"name": "user3", "contrived": [[]]}],
                 "stupid_nested": [[[[[{"deeply_nested": "value"}]]]]],
             },

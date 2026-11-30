@@ -13,7 +13,7 @@ from collections.abc import Iterator
 
 from soar_sdk.asset import FieldCategory
 from soar_sdk.code_renderers.renderer import AstRenderer
-from soar_sdk.meta.datatypes import to_python_type
+from soar_sdk.meta.datatypes import PASSWORD_DATATYPES, to_python_type
 
 
 @dataclasses.dataclass
@@ -116,7 +116,7 @@ class AssetRenderer(AstRenderer[list[AssetContext]]):
                     ast.keyword(arg="is_python_script", value=ast.Constant(value=True))
                 )
 
-            if field.data_type.lower() == "password":
+            if field.data_type.lower() in PASSWORD_DATATYPES:
                 field_kwargs.append(
                     ast.keyword(arg="sensitive", value=ast.Constant(value=True))
                 )

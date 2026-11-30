@@ -186,7 +186,7 @@ def test_pre_commit_config_public_includes_static_tests():
         ("string", True, "str"),
         ("password", True, "str"),
         ("python_script", True, "str"),
-        ("numeric", False, "float"),
+        ("numeric", False, "int"),
         ("boolean", False, "bool"),
     ),
 )
@@ -242,7 +242,7 @@ def test_asset_renderer():
         [
             "class Asset(BaseAsset):",
             "    username: str = AssetField(description='Username for authentication')",
-            "    port: float | None = AssetField(description='Port number', default=443)",
+            "    port: int | None = AssetField(description='Port number', default=443)",
             "    parser: str = AssetField(description='Python parser', is_python_script=True)",
         ]
     )
