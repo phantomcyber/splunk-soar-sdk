@@ -55,6 +55,7 @@ def AssetField(
     category: FieldCategory = FieldCategory.CONNECTIVITY,
     is_file: bool = False,
     is_python_script: bool = False,
+    minimum: int | float | None = None,
 ) -> Any:  # noqa: ANN401
     """Define an asset configuration field with SOAR-specific metadata.
 
@@ -76,12 +77,17 @@ def AssetField(
             must be typed as str and will receive the file contents as a string.
             Packaging an app with this field raises its minimum SOAR version to
             8.8.0 when necessary.
+        minimum: Smallest value a numeric field accepts. It is written to the
+            manifest so the asset form can bound the input, and the asset model
+            rejects smaller values when the configuration is parsed.
 
     Returns:
         A Pydantic ``Field`` carrying the metadata needed for manifest generation.
     """
     if is_file and is_python_script:
         raise ValueError("AssetField cannot be both a file and a Python script")
+    if minimum is not None and default is not None and default < minimum:
+        raise ValueError(f"AssetField default {default} is below its minimum {minimum}")
 
     json_schema_extra: dict[str, Any] = {"category": category}
     if required is not None:
@@ -94,6 +100,8 @@ def AssetField(
         json_schema_extra["is_file"] = True
     if is_python_script:
         json_schema_extra["is_python_script"] = True
+    if minimum is not None:
+        json_schema_extra["minimum"] = minimum
 
     # Use ... for required fields
     field_default: Any = (
@@ -110,6 +118,7 @@ def AssetField(
         alias=alias,
         json_schema_extra=json_schema_extra,
         validate_default=validate_default,
+        ge=minimum,
     )
 
 
@@ -126,6 +135,7 @@ class AssetFieldSpecification(TypedDict):
         required: Optional flag indicating if the field is mandatory.
         default: Optional default value for the field.
         value_list: Optional list of allowed values for dropdown selection.
+        minimum: Optional smallest value accepted by a numeric field.
         order: Optional integer specifying the display order in the UI.
     """
 
@@ -135,6 +145,7 @@ class AssetFieldSpecification(TypedDict):
     required: NotRequired[bool]
     default: NotRequired[str | int | float | bool]
     value_list: NotRequired[list[str]]
+    minimum: NotRequired[int | float]
     order: NotRequired[int]
 
 
@@ -249,17 +260,18 @@ class BaseAsset(BaseModel):
         """Generate manifest-ready schema entries from the asset definition.
 
         Each field is converted into a SOAR manifest dictionary that includes the
-        data type, requirement flag, default value, dropdown options, and an order
-        index. Alias names are honored when present. Sensitive fields are emitted
-        as ``password`` data types and must be annotated as ``str``. Defaults are
-        serialized directly, with ``ZoneInfo`` defaults represented by their key.
+        data type, requirement flag, default value, dropdown options, numeric
+        minimum, and an order index. Alias names are honored when present.
+        Sensitive fields are emitted as ``password`` data types and must be
+        annotated as ``str``. Defaults are serialized directly, with ``ZoneInfo``
+        defaults represented by their key.
 
         Returns:
             Mapping of field (or alias) names to schema specifications.
 
         Raises:
-            TypeError: If a field type cannot be serialized or a sensitive field is
-                not declared as ``str``.
+            TypeError: If a field type cannot be serialized, a sensitive field is
+                not declared as ``str``, or a minimum is set on a non-numeric field.
         """
         params: dict[str, AssetFieldSpecification] = {}
 
@@ -323,6 +335,12 @@ class BaseAsset(BaseModel):
                     params_field["default"] = default
             if value_list := json_schema_extra.get("value_list"):
                 params_field["value_list"] = value_list
+            if (minimum := json_schema_extra.get("minimum")) is not None:
+                if type_name != "numeric":
+                    raise TypeError(
+                        f"Minimum on asset field {field_name} requires a numeric type, not {normalized.base_type.__name__}"
+                    )
+                params_field["minimum"] = minimum
 
             params[field.alias or field_name] = params_field
 

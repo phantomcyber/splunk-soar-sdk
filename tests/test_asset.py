@@ -1,5 +1,5 @@
 import pytest
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from soar_sdk.asset import AssetField, AssetFieldSpecification, BaseAsset, FieldCategory
 from soar_sdk.exceptions import AppContextRequired
@@ -200,3 +200,48 @@ def test_asset_with_optional_type_hint():
     # Should also work when provided
     asset2 = OptionalAsset(optional_field="value")
     assert asset2.optional_field == "value"
+
+
+@pytest.mark.parametrize("minimum", [0, 1, 0.5])
+def test_asset_field_minimum_in_manifest(minimum):
+    class LimitAsset(BaseAsset):
+        max_emails: float = AssetField(minimum=minimum, default=100)
+
+    assert LimitAsset.to_json_schema()["max_emails"] == AssetFieldSpecification(
+        data_type="numeric",
+        required=True,
+        description="Max Emails",
+        order=0,
+        category=FieldCategory.CONNECTIVITY,
+        default=100,
+        minimum=minimum,
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    [(-5, False), (0, False), (1, True), (100, True), (None, True)],
+)
+def test_asset_field_minimum_validates_values(value, accepted):
+    class LimitAsset(BaseAsset):
+        max_emails: int | None = AssetField(minimum=1)
+
+    if accepted:
+        assert LimitAsset(max_emails=value).max_emails == value
+    else:
+        with pytest.raises(ValidationError, match="greater than or equal to 1"):
+            LimitAsset(max_emails=value)
+
+
+@pytest.mark.parametrize("field_type", [str, bool])
+def test_asset_field_minimum_requires_numeric_type(field_type):
+    class BrokenLimitAsset(BaseAsset):
+        limit: field_type = AssetField(minimum=1)
+
+    with pytest.raises(TypeError, match="requires a numeric type"):
+        BrokenLimitAsset.to_json_schema()
+
+
+def test_asset_field_default_below_minimum():
+    with pytest.raises(ValueError, match="below its minimum"):
+        AssetField(minimum=1, default=0)
