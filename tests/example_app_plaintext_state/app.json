@@ -26,6 +26,15 @@
             "description": "Base Url",
             "order": 0,
             "category": "connectivity"
+        },
+        "max_items": {
+            "data_type": "numeric",
+            "required": false,
+            "description": "Max Items",
+            "order": 1,
+            "category": "connectivity",
+            "default": 10,
+            "minimum": 1
         }
     },
     "actions": [

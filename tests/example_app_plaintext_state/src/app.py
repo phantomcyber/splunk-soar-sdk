@@ -3,7 +3,7 @@ from pathlib import Path
 from soar_sdk.abstract import SOARClient
 from soar_sdk.action_results import ActionOutput
 from soar_sdk.app import App
-from soar_sdk.asset import BaseAsset
+from soar_sdk.asset import AssetField, BaseAsset
 from soar_sdk.logging import getLogger
 from soar_sdk.params import Params
 
@@ -17,6 +17,7 @@ INGEST_FILESYSTEM_MARKER = "papp-37866-ingest-filesystem-marker"
 
 class Asset(BaseAsset):
     base_url: str
+    max_items: int | None = AssetField(default=10, minimum=1)
 
 
 app = App(
