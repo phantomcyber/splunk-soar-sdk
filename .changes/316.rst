@@ -1,0 +1,5 @@
+* Fix: Preserve password fields, action names, app display names, and
+  configuration categories during ``soarapps convert``. Conversion reuses the
+  light logo when a dark logo is unspecified, warns about unsupported Python
+  versions and missing categories, and generates numeric action parameters as
+  ``int``. Use ``float`` in the generated model for parameters that accept fractions.

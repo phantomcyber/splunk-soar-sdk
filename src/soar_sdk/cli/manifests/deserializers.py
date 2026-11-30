@@ -4,7 +4,10 @@ __lazy_modules__ = {
     "json",
     "pathlib",
     "pydantic",
+    "rich",
+    "rich.markup",
     "soar_sdk.action_results",
+    "soar_sdk.asset",
     "soar_sdk.cli.utils",
     "soar_sdk.compat",
     "soar_sdk.meta.actions",
@@ -21,10 +24,13 @@ from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 import pydantic
+from rich import print as rprint
+from rich.markup import escape as rescape
 
 from soar_sdk.action_results import ActionOutput, OutputField, OutputFieldSpecification
+from soar_sdk.asset import FieldCategory
 from soar_sdk.cli.utils import NormalizationResult, normalize_field_name
-from soar_sdk.compat import remove_when_soar_newer_than
+from soar_sdk.compat import PythonVersion, remove_when_soar_newer_than
 from soar_sdk.meta.actions import ActionMeta
 from soar_sdk.meta.app import AppMeta
 from soar_sdk.meta.datatypes import to_python_type
@@ -58,6 +64,7 @@ class AppMetaDeserializer:
             about actions with custom views, REST handlers, and webhooks.
         """
         manifest: dict[str, Any] = json.loads(json_path.read_text())
+        AppMetaDeserializer._normalize_legacy_manifest(manifest)
 
         deserialized_actions = [
             ActionDeserializer.from_action_json(action)
@@ -97,6 +104,38 @@ class AppMetaDeserializer:
             has_rest_handlers=has_rest_handlers,
             has_webhooks=has_webhooks,
         )
+
+    @staticmethod
+    def _normalize_legacy_manifest(manifest: dict[str, Any]) -> None:
+        """Adapt older connector metadata before validating it as SDK metadata."""
+        versions = manifest.get("python_version")
+        if isinstance(versions, str):
+            versions = versions.split(",")
+        if isinstance(versions, list):
+            supported = []
+            unsupported = []
+            for value in versions:
+                version = str(value).strip()
+                if not version:
+                    continue
+                try:
+                    supported.append(PythonVersion.from_str(version))
+                except ValueError:
+                    unsupported.append(version)
+            if unsupported:
+                rprint(
+                    f"[yellow]Ignoring unsupported Python versions: {rescape(', '.join(unsupported))}.[/]"
+                )
+                manifest["python_version"] = supported or PythonVersion.all()
+
+        configuration = manifest.get("configuration", {})
+        if isinstance(configuration, dict):
+            for name, field in configuration.items():
+                if isinstance(field, dict) and "category" not in field:
+                    field["category"] = FieldCategory.CONNECTIVITY
+                    rprint(
+                        f"[yellow]Configuration field {rescape(repr(name))} has no category. Using 'connectivity'.[/]"
+                    )
 
 
 class FieldSpec(NamedTuple):
@@ -192,8 +231,8 @@ class ActionDeserializer:
     def _create_param_field(param_spec: dict[str, Any]) -> FieldSpec:
         """Create a parameter field from a parameter specification."""
         # Get the Python type from data_type
-        data_type = param_spec.get("data_type", "string")
-        python_type = to_python_type(data_type)
+        data_type = param_spec.get("data_type", "string").lower()
+        python_type = int if data_type == "numeric" else to_python_type(data_type)
 
         # Create Param field with all the metadata
         param_field = Param(
