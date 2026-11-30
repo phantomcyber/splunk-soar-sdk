@@ -238,6 +238,10 @@ class ActionRenderer(AstRenderer[ActionMeta]):
                 value=ast.Constant(value=self.action_meta.type),
             ),
         ]
+        if self.action_meta.action != self.action_meta.identifier.replace("_", " "):
+            decorator_keywords.insert(
+                0, ast.keyword(arg="name", value=ast.Constant(self.action_meta.action))
+            )
         if not self.action_meta.read_only:
             decorator_keywords.append(
                 ast.keyword(
@@ -508,6 +512,10 @@ class ActionRenderer(AstRenderer[ActionMeta]):
             if json_schema_extra.get("allow_list", False):
                 param.keywords.append(
                     ast.keyword(arg="allow_list", value=ast.Constant(value=True))
+                )
+            if json_schema_extra.get("sensitive", False):
+                param.keywords.append(
+                    ast.keyword(arg="sensitive", value=ast.Constant(value=True))
                 )
 
             if field_def.alias and field_def.alias != field_name:
