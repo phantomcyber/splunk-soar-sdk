@@ -1,1 +1,0 @@
-* Fix: Reuse compatible stable-ABI dependency wheels across supported Python versions when building an app package.

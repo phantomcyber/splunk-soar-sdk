@@ -12,6 +12,10 @@ bugfix.
 .. dropdown:: SDK 8
    :open:
 
+   .. rubric:: 8.1.1 (2026-12-01)
+
+   * Fix: Reuse compatible stable-ABI dependency wheels across supported Python versions when building an app package.
+
    .. rubric:: 8.1.0 (2026-11-30)
 
    * Feature: Reuse stable source record IDs when creating findings on ES servers that support the source_event_guid request field.
