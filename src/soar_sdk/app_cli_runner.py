@@ -1,5 +1,6 @@
 __lazy_modules__ = {
     "argparse",
+    "getpass",
     "inspect",
     "json",
     "os",
@@ -13,15 +14,20 @@ __lazy_modules__ = {
     "soar_sdk.shims.phantom_common.encryption.encryption_manager_factory",
     "soar_sdk.types",
     "soar_sdk.webhooks.models",
+    "sys",
     "typing",
     "urllib.parse",
+    "warnings",
 }
 
 import argparse
 import inspect
 import json
 import os
+import sys
 import typing
+import warnings
+from getpass import GetPassWarning, getpass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -53,7 +59,9 @@ class AppCliRunner:
 
     def parse_args(self, argv: list[str] | None = None) -> argparse.Namespace:
         """Parse command line arguments for the app CLI runner."""
-        root_parser = argparse.ArgumentParser()
+        root_parser = argparse.ArgumentParser(
+            epilog="Set PHANTOM_PASSWORD for automation. When signing in interactively, the CLI prompts for a password without echo."
+        )
         root_parser.add_argument(
             "--soar-url",
             default=os.getenv("PHANTOM_BASE_URL"),
@@ -63,11 +71,6 @@ class AppCliRunner:
             "--soar-user",
             default=os.getenv("PHANTOM_USER"),
             help="Username to connect to SOAR instance. Can be provided via PHANTOM_USER environment variable as well",
-        )
-        root_parser.add_argument(
-            "--soar-password",
-            default=os.getenv("PHANTOM_PASSWORD"),
-            help="Password to connect to SOAR instance. Can be provided via PHANTOM_PASSWORD environment variable as well",
         )
 
         subparsers = root_parser.add_subparsers()
@@ -142,8 +145,16 @@ class AppCliRunner:
             help="Data to include in the request body. If not provided, the request will be empty.",
         )
 
-        # By default, argv will be None and we'll fall back to sys.argv,
-        # but making it possible to provide args makes this method unit testable.
+        if argv is None:
+            argv = sys.argv[1:]
+        # Reject the old flag and its argparse abbreviations before a parse error
+        # can echo the supplied password.
+        for arg in argv:
+            option = arg.partition("=")[0]
+            if option.startswith("--soar-p") and "--soar-password".startswith(option):
+                root_parser.error(
+                    "--soar-password was removed. Set PHANTOM_PASSWORD or enter the password at the interactive prompt."
+                )
         args = root_parser.parse_args(argv)
 
         asset_json: dict[str, Any] = {}
@@ -155,6 +166,14 @@ class AppCliRunner:
                     f"Unable to read asset JSON file {args.asset_file}: {e}"
                 )
 
+        args.soar_password = os.getenv("PHANTOM_PASSWORD") or None
+        if args.soar_user and not args.soar_password:
+            if not args.soar_url:
+                root_parser.error(
+                    "Set --soar-url or PHANTOM_BASE_URL to sign in to SOAR."
+                )
+            args.soar_password = self._prompt_for_password(root_parser)
+
         if chosen_action := getattr(args, "action", None):
             self._parse_action_args(chosen_action, args, root_parser, asset_json)
 
@@ -162,6 +181,26 @@ class AppCliRunner:
             self._parse_webhook_args(webhook_url, args, root_parser, asset_json)
 
         return args
+
+    @staticmethod
+    def _prompt_for_password(parser: argparse.ArgumentParser) -> str:
+        if not sys.stdin.isatty():
+            parser.error(
+                "Set PHANTOM_PASSWORD for non-interactive SOAR authentication."
+            )
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", GetPassWarning)
+                password = getpass("SOAR password: ")
+        except (EOFError, GetPassWarning):
+            parser.error(
+                "Unable to read the SOAR password without echo. Set PHANTOM_PASSWORD."
+            )
+
+        if not password:
+            parser.error("A SOAR password is required.")
+        return password
 
     def _parse_action_args(
         self,
