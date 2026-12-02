@@ -72,6 +72,7 @@ class AppCliRunner:
             default=os.getenv("PHANTOM_USER"),
             help="Username to connect to SOAR instance. Can be provided via PHANTOM_USER environment variable as well",
         )
+        root_parser.add_argument("--soar-password", help=argparse.SUPPRESS)
 
         subparsers = root_parser.add_subparsers()
         subparsers.required = True
@@ -145,17 +146,13 @@ class AppCliRunner:
             help="Data to include in the request body. If not provided, the request will be empty.",
         )
 
-        if argv is None:
-            argv = sys.argv[1:]
-        # Reject the old flag and its argparse abbreviations before a parse error
-        # can echo the supplied password.
-        for arg in argv:
-            option = arg.partition("=")[0]
-            if option.startswith("--soar-p") and "--soar-password".startswith(option):
-                root_parser.error(
-                    "--soar-password was removed. Set PHANTOM_PASSWORD or enter the password at the interactive prompt."
-                )
         args = root_parser.parse_args(argv)
+        env_password = os.getenv("PHANTOM_PASSWORD")
+        if args.soar_password is not None and env_password is None:
+            root_parser.error(
+                "--soar-password no longer supplies the password. Set PHANTOM_PASSWORD or omit the option to use the interactive prompt."
+            )
+        args.soar_password = env_password or None
 
         asset_json: dict[str, Any] = {}
         if args.needs_asset:
@@ -166,7 +163,6 @@ class AppCliRunner:
                     f"Unable to read asset JSON file {args.asset_file}: {e}"
                 )
 
-        args.soar_password = os.getenv("PHANTOM_PASSWORD") or None
         if args.soar_user and not args.soar_password:
             if not args.soar_url:
                 root_parser.error(

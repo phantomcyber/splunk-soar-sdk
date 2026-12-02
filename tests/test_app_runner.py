@@ -248,12 +248,22 @@ def test_parse_args_with_malformed_param_values(
         )
 
 
-@pytest.mark.parametrize("env_password", ["automation-password", None, ""])
+@pytest.mark.parametrize(
+    ("env_password", "legacy_option"),
+    [
+        ("automation-password", []),
+        (None, []),
+        ("", []),
+        ("automation-password", ["--soar-password", "legacy-password"]),
+        ("", ["--soar-password", "legacy-password"]),
+    ],
+)
 def test_with_soar_authentication(
     app_with_action: App,
     monkeypatch: pytest.MonkeyPatch,
     mocker: pytest_mock.MockerFixture,
     env_password: str | None,
+    legacy_option: list[str],
 ):
     """Use the environment first and prompt for interactive sign-in."""
     runner = AppCliRunner(app_with_action)
@@ -272,6 +282,7 @@ def test_with_soar_authentication(
 
     args = runner.parse_args(
         [
+            *legacy_option,
             "--soar-url",
             "10.34.5.6",
             "--soar-user",
@@ -382,16 +393,18 @@ def test_soar_password_prompt_errors(
         (["--soar-password", "old-cli-secret"], False),
         (["--soar-password=old-cli-secret"], True),
         (["--soar-pass=old-cli-secret"], False),
+        (["--soar-password="], False),
     ],
 )
-def test_removed_soar_password_option_does_not_echo_the_value(
+def test_legacy_soar_password_option_requires_the_environment_variable(
     app_with_action: App,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     old_option: list[str],
     use_sys_argv: bool,
 ):
-    """Reject the removed option and its abbreviations without printing its value."""
+    """Reject legacy password input when the environment variable is unset."""
+    monkeypatch.delenv("PHANTOM_PASSWORD", raising=False)
     argv = [*old_option, "action", "test_action"]
     monkeypatch.setattr(sys, "argv", ["app.py", *argv])
 
@@ -399,7 +412,7 @@ def test_removed_soar_password_option_does_not_echo_the_value(
         AppCliRunner(app_with_action).parse_args(None if use_sys_argv else argv)
 
     captured = capsys.readouterr()
-    assert "--soar-password was removed" in captured.err
+    assert "--soar-password no longer supplies the password" in captured.err
     assert "PHANTOM_PASSWORD" in captured.err
     assert "old-cli-secret" not in captured.out + captured.err
 

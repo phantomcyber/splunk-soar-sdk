@@ -1,3 +1,3 @@
-* Fix: Breaking: The app CLI no longer accepts ``--soar-password``. Remove the
-  option from scripts and set ``PHANTOM_PASSWORD`` for automation. The CLI
-  prompts without echo for interactive SOAR authentication.
+* Fix: Breaking: The app CLI no longer reads passwords from ``--soar-password``.
+  Set ``PHANTOM_PASSWORD`` for automation and remove the option from scripts.
+  The CLI prompts without echo for interactive SOAR authentication.
