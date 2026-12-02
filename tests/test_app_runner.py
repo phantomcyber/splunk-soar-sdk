@@ -9,12 +9,13 @@ from unittest import mock
 
 import pytest
 import pytest_mock
+from pydantic import ConfigDict, field_validator
 
 from soar_sdk.action_results import ActionOutput
 from soar_sdk.app import App
 from soar_sdk.app_cli_runner import AppCliRunner
 from soar_sdk.asset import AssetField, BaseAsset
-from soar_sdk.params import Params
+from soar_sdk.params import Param, Params
 from soar_sdk.webhooks.models import WebhookRequest, WebhookResponse
 
 
@@ -581,6 +582,83 @@ def test_run_action_cli(
     assert "Objects successful/total: 1/1" in captured.out
 
 
+@pytest.mark.parametrize("serialize_by_alias", [False, True])
+def test_run_action_cli_masks_sensitive_parameters(
+    simple_app: App,
+    tmp_asset_and_param_files: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    serialize_by_alias: bool,
+):
+    """Mask CLI output while preserving the action inputs and result."""
+
+    class SensitiveParams(Params):
+        model_config = ConfigDict(
+            validate_by_name=True, serialize_by_alias=serialize_by_alias
+        )
+
+        token: str = Param(sensitive=True, alias="api_token")
+        label: str
+
+    received = mock.Mock()
+
+    @simple_app.action()
+    def use_token(params: SensitiveParams) -> ActionOutput:
+        received(params.token)
+        return ActionOutput()
+
+    _, param_file = tmp_asset_and_param_files
+    param_file.write_text(
+        json.dumps({"api_token": "example-action-secret", "label": "visible"})
+    )
+
+    AppCliRunner(simple_app).run(["action", "use_token", "-p", str(param_file)])
+
+    received.assert_called_once_with("example-action-secret")
+    key = "api_token" if serialize_by_alias else "token"
+    (result,) = simple_app.actions_manager.get_action_results()
+    assert result.get_param() == {key: "example-action-secret", "label": "visible"}
+    captured = capsys.readouterr()
+    assert f'"{key}": "<redacted>"' in captured.out
+    assert '"label": "visible"' in captured.out
+    assert "example-action-secret" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    ("error_type", "diagnostic"),
+    [(ValueError, "token (value_error)"), (RuntimeError, "RuntimeError")],
+)
+def test_parse_action_cli_keeps_parameter_values_out_of_validation_errors(
+    simple_app: App,
+    tmp_asset_and_param_files: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    error_type: type[Exception],
+    diagnostic: str,
+):
+    """Retain validation diagnostics without echoing rejected parameters."""
+
+    class SensitiveParams(Params):
+        token: str = Param(sensitive=True)
+
+        @field_validator("token")
+        @classmethod
+        def reject_token(cls, value: str) -> str:
+            raise error_type(f"Rejected {value}")
+
+    @simple_app.action()
+    def use_token(params: SensitiveParams) -> ActionOutput:
+        return ActionOutput()
+
+    _, param_file = tmp_asset_and_param_files
+    param_file.write_text(json.dumps({"token": "example-invalid-secret"}))
+
+    with pytest.raises(SystemExit):
+        AppCliRunner(simple_app).run(["action", "use_token", "-p", str(param_file)])
+
+    captured = capsys.readouterr()
+    assert diagnostic in captured.err
+    assert "example-invalid-secret" not in captured.out + captured.err
+
+
 def test_run_action_cli_with_encrypted_asset(
     simple_app: App, tmp_asset_and_param_files: tuple[Path, Path]
 ):
@@ -730,12 +808,22 @@ def test_webhooks_with_soar_authentication(
     mock_get_any_soar_call,
     mock_post_any_soar_call,
     mocker: pytest_mock.MockerFixture,
+    capsys: pytest.CaptureFixture[str],
 ):
-    """Test parsing arguments for an action that requires both asset and parameters."""
+    """Run an authenticated webhook without dumping its request secrets."""
+
+    class WebhookAsset(BaseAsset):
+        base_url: str
+        client_secret: str = AssetField(sensitive=True)
+
+    app_with_client_webhook.asset_cls = WebhookAsset
     runner = AppCliRunner(app_with_client_webhook)
 
     asset_file, _ = tmp_asset_and_param_files
-    asset_json = {"base_url": "https://example.com"}
+    asset_json = {
+        "base_url": "https://example.com",
+        "client_secret": "example-webhook-secret",
+    }
     asset_file.write_text(json.dumps(asset_json))
     monkeypatch.setenv("PHANTOM_PASSWORD", "automation-password")
 
@@ -746,20 +834,26 @@ def test_webhooks_with_soar_authentication(
             "--soar-user",
             "soar_local_admin",
             "webhook",
-            "test_webhook",
+            "test_webhook?code=example-query-secret",
             "--asset-file",
             asset_file.as_posix(),
             "--asset-id",
             "2",
+            "--header",
+            "Authorization=Bearer example-header-secret",
+            "--data",
+            "example-body-secret",
         ]
     )
 
     # Compare individual fields to avoid asset comparison issues
     assert args.webhook_request.method == "GET"
-    assert args.webhook_request.headers == {}
+    assert args.webhook_request.headers == {
+        "Authorization": "Bearer example-header-secret"
+    }
     assert args.webhook_request.path_parts == ["test_webhook"]
-    assert args.webhook_request.query == {}
-    assert args.webhook_request.body is None
+    assert args.webhook_request.query == {"code": ["example-query-secret"]}
+    assert args.webhook_request.body == "example-body-secret"
     assert args.webhook_request.asset.base_url == "https://example.com"
     assert args.webhook_request.soar_base_url == "10.34.5.6"
     assert args.webhook_request.soar_auth_token == "mocked_session_id"
@@ -769,3 +863,14 @@ def test_webhooks_with_soar_authentication(
 
     assert mock_get_any_soar_call.call_count == 3
     assert mock_post_any_soar_call.call_count == 1
+    captured = capsys.readouterr()
+    assert "Parsed webhook request: method=GET, asset_id=2" in captured.out
+    assert "Webhook received!" in captured.out
+    for secret in (
+        "mocked_session_id",
+        "example-webhook-secret",
+        "example-query-secret",
+        "example-header-secret",
+        "example-body-secret",
+    ):
+        assert secret not in captured.out + captured.err
