@@ -1,11 +1,13 @@
 __lazy_modules__ = {
     "asyncio",
     "collections.abc",
+    "contextlib",
     "functools",
     "inspect",
     "pydantic",
     "soar_sdk.abstract",
     "soar_sdk.action_results",
+    "soar_sdk.apis._es_findings",
     "soar_sdk.app",
     "soar_sdk.concurrency",
     "soar_sdk.decorators._es_poll",
@@ -24,6 +26,7 @@ import asyncio
 import inspect
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from functools import wraps
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -31,6 +34,12 @@ from pydantic import SecretStr, ValidationError
 
 from soar_sdk.abstract import SOARClient
 from soar_sdk.action_results import ActionResult
+from soar_sdk.apis._es_findings import (
+    _CONTEXT_MESSAGE,
+    _acquire_transport,
+    _is_reserved_placeholder,
+    _transport_factory_for,
+)
 from soar_sdk.concurrency import parallel_map
 from soar_sdk.decorators._es_poll import _run_direct_es_poll
 from soar_sdk.decorators._es_poll_preparation import (
@@ -39,7 +48,11 @@ from soar_sdk.decorators._es_poll_preparation import (
     _default_finding_source,
     _finding_default_updates,
 )
-from soar_sdk.exceptions import ActionFailure, FindingAPIError
+from soar_sdk.exceptions import (
+    ActionFailure,
+    FindingAPIError,
+    FindingConfigurationError,
+)
 from soar_sdk.logging import getLogger
 from soar_sdk.meta.actions import ActionMeta
 from soar_sdk.models.finding import (
@@ -243,8 +256,23 @@ class OnESPollDecorator:
                     self.app.actions_manager,
                 )
 
+            recorded = self.app._es_context_error
+            gateway = False
             try:
+                if recorded is not None:
+                    # handle() already saw the context fail; resolve nothing again,
+                    # so a later lookup can never fall through to classic polling.
+                    raise recorded
                 es_context = soar._get_es_finding_context()
+                if es_context is not None:
+                    factory = _transport_factory_for(es_context)
+                    probe = _acquire_transport(factory) if factory else None
+                    if probe is not None:
+                        gateway = True
+                        with suppress(Exception):
+                            probe.close()
+                    elif _is_reserved_placeholder(es_context[1]):
+                        raise FindingConfigurationError(_CONTEXT_MESSAGE)
             except FindingAPIError as error:
                 return self.app._adapt_action_result(
                     ActionResult(status=False, message=error.message),
@@ -256,8 +284,13 @@ class OnESPollDecorator:
             if es_context is not None:
                 action_params._base_url = es_context[0]
                 token = es_context[1]
+                # In gateway mode the sandbox holds no usable ES credential.
                 action_params._access_token = (
-                    token if isinstance(token, SecretStr) else SecretStr(token)
+                    None
+                    if gateway
+                    else token
+                    if isinstance(token, SecretStr)
+                    else SecretStr(token)
                 )
                 try:
                     return _run_direct_es_poll(
