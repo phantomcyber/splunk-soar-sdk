@@ -2,8 +2,10 @@ __lazy_modules__ = {
     "abc",
     "datetime",
     "hashlib",
+    "json",
     "pathlib",
     "random",
+    "re",
     "secrets",
     "soar_sdk.abstract",
     "soar_sdk.apis.utils",
@@ -230,7 +232,9 @@ if _soar_is_available:
 
 else:
     import hashlib
+    import json
     import random
+    import re
     import secrets
     import tempfile
     from datetime import datetime
@@ -241,6 +245,7 @@ else:
     from soar_sdk.models.vault_attachment import VaultAttachment
 
     VAULT_ENDPOINT = "rest/container_attachment"
+    VAULT_ID_PATTERN = re.compile(r"[0-9a-f]{40}")
     logger = getLogger()
 
     class PhantomVaultFallback(VaultBase):
@@ -390,16 +395,20 @@ else:
                 raise ValueError(
                     "Must provide either vault_id, file_name or container_id when getting a file from the Vault."
                 )
+            if vault_id:
+                vault_id = vault_id.lower()
+                if VAULT_ID_PATTERN.fullmatch(vault_id) is None:
+                    return []
 
             results: list[VaultAttachmentRecord] = []
             if is_client_authenticated(self.soar_client.client):
                 query_params: dict[str, str | int] = {"pretty": ""}
                 if vault_id:
-                    query_params["_filter_vault_document__hash"] = (
-                        f'"{vault_id.lower()}"'
-                    )
+                    query_params["_filter_vault_document__hash"] = json.dumps(vault_id)
                 if file_name:
-                    query_params["_filter_name"] = f'"{file_name}"'
+                    query_params["_filter_name"] = json.dumps(
+                        file_name, ensure_ascii=False
+                    )
                 if container_id:
                     query_params["_filter_container_id"] = container_id
 
@@ -414,17 +423,14 @@ else:
                             res[key[8:]] = res.pop(key)
                         results.append(res)
             else:
-                if vault_id:
-                    res = self.__storage.get(vault_id)
-                    if res:
-                        results.append(res.model_dump())
-
-                if any((container_id, file_name)):
-                    for _, res in self.__storage.items():
-                        if (
-                            file_name and file_name in res.path
-                        ) or container_id == res.container_id:
-                            results.append(res.model_dump())
+                for attachment in self.__storage.values():
+                    if vault_id and vault_id != attachment.vault_id:
+                        continue
+                    if file_name and file_name != attachment.name:
+                        continue
+                    if container_id and container_id != attachment.container_id:
+                        continue
+                    results.append(attachment.model_dump())
 
             return results
 

@@ -137,10 +137,11 @@ class Vault:
 
         Retrieves one or more attachments from the vault based on the provided
         search criteria. Can search by vault ID, file name, or container ID.
+        Filenames match exactly, and attachments must meet all supplied criteria.
 
         Args:
-            vault_id (Optional[str], optional): The specific vault ID to retrieve.
-                                              If provided, returns only that attachment.
+            vault_id (Optional[str], optional): The 40-character hexadecimal vault ID.
+                                              Uppercase and lowercase are accepted.
                                               Defaults to None.
             file_name (Optional[str], optional): Search for attachments with this
                                                file name. Defaults to None.
@@ -155,7 +156,9 @@ class Vault:
 
         Example:
             >>> # Get a specific attachment by vault ID
-            >>> attachments = vault_api.get_attachment(vault_id="abc123")
+            >>> attachments = vault_api.get_attachment(
+            ...     vault_id="f1245088566efd873af926569ab5788a8ae280d0"
+            ... )
             >>>
             >>> # Get all attachments for a container
             >>> attachments = vault_api.get_attachment(container_id=123)
