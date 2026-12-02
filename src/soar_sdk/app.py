@@ -64,7 +64,7 @@ from soar_sdk.decorators import (
     ViewHandlerDecorator,
     WebhookDecorator,
 )
-from soar_sdk.exceptions import ActionRegistrationError
+from soar_sdk.exceptions import ActionRegistrationError, FindingAPIError
 from soar_sdk.input_spec import InputSpecification
 from soar_sdk.logging import getLogger
 from soar_sdk.meta.actions import ActionLock
@@ -163,6 +163,8 @@ class App:
         self._encrypt_ingest_state = encrypt_ingest_state
         self._raw_asset_config: dict[str, Any] = {}
         self._es_ingest_config: dict[str, Any] = {}
+        # A context-hook failure seen while deciding ES mode, for this invocation only.
+        self._es_context_error: FindingAPIError | None = None
         self._asset_name = ""
         self.__logger = getLogger()
         if not is_valid_uuid(appid):
@@ -233,13 +235,27 @@ class App:
         NOTE: handle is actually a pointer address to spawn's internal state.
         In versions of SOAR >6.4.1, handle will not be passed to the app.
         """
+        try:
+            return self._handle(raw_input_data, handle)
+        finally:
+            # The recorded context error belongs to this invocation only,
+            # including exceptional exits.
+            self._es_context_error = None
+
+    def _handle(self, raw_input_data: str, handle: int | None = None) -> str:
         raw_input = json.loads(raw_input_data)
         self._es_ingest_config = {}
-        if (
-            isinstance(raw_input, dict)
-            and raw_input.get("identifier") == "on_es_poll"
-            and self.soar_client._get_es_finding_context() is not None
-        ):
+        self._es_context_error = None
+        es_mode = False
+        if isinstance(raw_input, dict) and raw_input.get("identifier") == "on_es_poll":
+            try:
+                es_mode = self.soar_client._get_es_finding_context() is not None
+            except FindingAPIError as error:
+                # Let the on_es_poll decorator report it instead of escaping here,
+                # and keep this run in ES mode so it never falls back to classic.
+                self._es_context_error = error
+                es_mode = True
+        if es_mode and isinstance(raw_input, dict):
             # ES settings are not classic IngestConfig (container_label). Keep
             # them separate from asset fields and ordinary action parameters.
             raw_config = raw_input.get("config")

@@ -120,6 +120,8 @@ Their backing values are private attributes, excluded from manifests, model
 dumps, JSON schemas and representations. They are cleared when polling exits.
 They are not accepted as ordinary action parameters. Classic polling sees
 ``None`` for both. Token retrieval and refresh belong to automationOrchestrator.
+In gateway mode (see below) ``access_token`` is ``None`` and ``base_url`` is the
+bundle-provided Splunkd origin rather than the credential's endpoint.
 
 ``base_url`` accepts a stack origin (``https://stack:8089``) or the full OpenAPI
 server URL (``https://stack:8089/servicesNS/nobody/missioncontrol``). For an origin,
@@ -139,6 +141,88 @@ The private HTTP transport uses a separate client with TLS verification, no
 redirects and a 30-second timeout per request. SOAR cookies/authentication are
 never sent to ES. Neither single nor bulk direct operations retry POSTs. The
 classic single and bulk timeout behavior is preserved.
+
+Gateway Runtime Transport
+-------------------------
+
+The SDK advertises ``soar_sdk.apis.ES_RUNTIME_TRANSPORT_PROTOCOL = 1`` (a plain
+``int`` in a module that imports nothing, so ``httpx2`` stays a lazy import).
+A bundle that offers an ES gateway reads it and then returns the stack's Splunkd
+origin with the reserved placeholder token ``es-gateway:placeholder`` from
+``get_es_context()``, plus a fresh ``httpx2.BaseTransport`` from
+``get_es_transport()`` on every call. The SDK sends finding requests through that
+transport, one transport per single create or per bulk call. A bulk call drives one
+transport from up to five worker threads through one client; the SDK closes it
+exactly once. The gateway drops the placeholder ``Authorization`` header, so the
+placeholder never authenticates anything.
+
+The SDK picks the transport from where the resolved context came from, not from
+which hooks an adapter overrides. Only the unmodified context object returned by the
+stock ``es_poll_api`` lookup is paired with the bridge's transport; an override that
+delegates to ``super()._get_es_finding_context()`` keeps that pairing. An adapter that
+returns its own context goes direct to its own destination with its own token. An
+adapter that unpacks and repacks the bridge context while keeping the placeholder
+fails closed with a ``FindingConfigurationError`` ("ES polling runtime context is
+unavailable.") and sends nothing.
+
+.. list-table:: Compatibility
+   :header-rows: 1
+
+   * - Deployment
+     - Behavior
+   * - Classic SOAR (no ``es_poll_api``)
+     - Proxy path, ``/rest/enterprise_security/findings``; no transport lookup.
+   * - Bridge without ``get_es_transport`` (older bundle)
+     - Direct client with the context URL and token.
+   * - Gateway-capable bundle, no gateway (``get_es_transport()`` returns ``None``)
+     - Direct client with the real context URL and token.
+   * - Gateway and marker
+     - All finding requests through the runtime transport.
+   * - ``get_es_transport()`` raises or returns a non-transport
+     - ``FindingConfigurationError`` ("ES polling runtime could not be loaded."),
+       nothing is sent.
+   * - Older SDK
+     - Unchanged; the bundle keeps its loopback path.
+
+Gateway outcomes (gateway mode only; direct mode keeps its classification):
+
+.. list-table:: Gateway statuses
+   :header-rows: 1
+
+   * - Status
+     - Exception / ``error_code``
+     - Meaning
+   * - 502, 504
+     - ``FindingTimeoutError`` / ``timeout``, with ``status_code``
+     - Unknown outcome: the write may have run.
+   * - 503
+     - ``FindingUnavailableError`` / ``unavailable``
+     - Probably did not run; the SDK does not claim it, because an ES 503 looks the same.
+   * - 413
+     - ``FindingValidationError`` / ``validation``
+     - Not retried (see below).
+
+The gateway rejects a request body larger than 1 MiB (serialized JSON) with 413.
+The same status can also follow a Relay failure after the write ran, and status alone
+cannot tell the two apart, so a 413 is never retried. Older SDKs reach the same limit
+through the loopback path. Error messages stay fixed strings; response bodies, tokens
+and the gateway address never appear in a message, ``__cause__`` or ``__context__``.
+
+In polling, retry eligibility follows each finding's latest attempt. When an
+attempt ended in a gateway 502 or 504 and the later attempts fail, the finding is
+reported with that earlier ``timeout`` row (a later success replaces it and returns
+its finding ID). A finding that ends unknown may exist without a returned ID; its
+uploaded attachments stay unlinked and the checkpoint still advances, as for any
+other final failure. If the transport cannot be set up for a retry, earlier rows are
+kept and no retry request is sent. A setup failure before the first request aborts the
+batch and the checkpoint is rolled back.
+
+.. warning::
+
+   In gateway mode ``OnESPollParams.access_token`` is ``None`` and ``base_url`` is the
+   bundle-provided Splunkd origin. Connectors must create findings with
+   ``soar.create_finding`` or ``soar.create_findings_bulk``; connector-owned direct ES
+   calls that need the old credential have no SDK-side replacement in gateway mode.
 
 Direct Polling and Attachments
 ------------------------------
@@ -486,7 +570,7 @@ All finding exceptions inherit ``FindingAPIError`` and SDK ``ActionFailure``.
      - ``FindingRateLimitError`` / ``rate_limit``
    * - ES 5xx or connection/transport failure
      - ``FindingUnavailableError`` / ``unavailable``
-   * - HTTP timeout
+   * - HTTP timeout, or a gateway 502/504 in gateway mode
      - ``FindingTimeoutError`` / ``timeout``
    * - Unexpected status, malformed success, missing ID, credential echo
      - ``FindingAPIError`` / ``response``
@@ -542,7 +626,8 @@ Compatibility and Verification
 ------------------------------
 
 This API is introduced after SDK 7.1.3; use a released SDK containing this
-feature. Release automation assigns the version. The models and schema tests
+feature. Gateway transport requires the first release that contains
+``ES_RUNTIME_TRANSPORT_PROTOCOL``. Release automation assigns the version. The models and schema tests
 target ES OpenAPI version 8.8.0 at the source revision recorded in the test fixture.
 Compatibility with ES 8.2 or other releases is not implied: verify their public
 findings contracts before declaring support. Python 3.13 and 3.15 follow the SDK's
