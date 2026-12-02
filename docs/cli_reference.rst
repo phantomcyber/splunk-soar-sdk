@@ -17,10 +17,16 @@ App CLI
 
 The :class:`~soar_sdk.app.App` class automatically generates a command-line interface (CLI) for your app. This CLI can be used to run actions (and verify their behavior) from the command line.
 
+To sign in to SOAR, provide the URL and username with ``--soar-url`` and
+``--soar-user``, or set ``PHANTOM_BASE_URL`` and ``PHANTOM_USER``.
+For scripts and CI, remove ``--soar-password`` and supply the password through
+``PHANTOM_PASSWORD``. In an interactive terminal, the CLI prompts without
+echo when ``PHANTOM_PASSWORD`` is unset or empty.
+
 .. code-block:: console
 
     $ python src/app.py --help
-    usage: app.py [-h] [--soar-url SOAR_URL] [--soar-user SOAR_USER] [--soar-password SOAR_PASSWORD] {action,webhook} ...
+    usage: app.py [-h] [--soar-url SOAR_URL] [--soar-user SOAR_USER] {action,webhook} ...
 
     positional arguments:
     {action,webhook}
@@ -32,9 +38,6 @@ The :class:`~soar_sdk.app.App` class automatically generates a command-line inte
     --soar-url SOAR_URL   SOAR URL to connect to. Can be provided via PHANTOM_BASE_URL environment variable as well.
     --soar-user SOAR_USER
                             Username to connect to SOAR instance. Can be provided via PHANTOM_USER environment variable as well
-    --soar-password SOAR_PASSWORD
-                            Password to connect to SOAR instance. Can be provided via PHANTOM_PASSWORD environment variable as well
-
 
 You can run any action defined in your app by using the ``action`` command. For example:
 

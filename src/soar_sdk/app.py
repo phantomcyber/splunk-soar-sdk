@@ -205,10 +205,13 @@ class App:
         Calling this function in your app's main module will allow you to run
         actions or webhook handlers directly from the command line for testing and debugging.
 
+        Set ``PHANTOM_PASSWORD`` for automated SOAR authentication. When signing
+        in interactively, the CLI prompts for the password without echo.
+
         Example::
 
             python app.py --help
-            usage: app.py [-h] [--soar-url SOAR_URL] [--soar-user SOAR_USER] [--soar-password SOAR_PASSWORD] {action,webhook} ...
+            usage: app.py [-h] [--soar-url SOAR_URL] [--soar-user SOAR_USER] {action,webhook} ...
 
             positional arguments:
             {action,webhook}
@@ -220,9 +223,6 @@ class App:
             --soar-url SOAR_URL   SOAR URL to connect to. Can be provided via PHANTOM_BASE_URL environment variable as well.
             --soar-user SOAR_USER
                                     Username to connect to SOAR instance. Can be provided via PHANTOM_USER environment variable as well
-            --soar-password SOAR_PASSWORD
-                                    Password to connect to SOAR instance. Can be provided via PHANTOM_PASSWORD environment variable as well
-
         """
         runner = AppCliRunner(self)
         runner.run()
