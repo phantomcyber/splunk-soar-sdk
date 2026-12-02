@@ -19,9 +19,8 @@ The :class:`~soar_sdk.app.App` class automatically generates a command-line inte
 
 To sign in to SOAR, provide the URL and username with ``--soar-url`` and
 ``--soar-user``, or set ``PHANTOM_BASE_URL`` and ``PHANTOM_USER``.
-For scripts and CI, remove ``--soar-password`` and supply the password through
-``PHANTOM_PASSWORD``. In an interactive terminal, the CLI prompts without
-echo when ``PHANTOM_PASSWORD`` is unset or empty.
+For scripts and CI, set ``PHANTOM_PASSWORD``. In an interactive terminal, the
+CLI prompts for the password without echo when that variable is unset or empty.
 
 .. code-block:: console
 
