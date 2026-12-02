@@ -1,6 +1,7 @@
 import importlib
 import sys
 import types
+from ast import literal_eval
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -300,6 +301,52 @@ def test_vault_add_attachment_failed(app_connector, mock_post_vault):
         )
 
 
+def test_vault_lookup_encodes_exact_rest_filters(app_connector, mock_get_vault):
+    filename = 'archive "December" \\ notes 📎.txt'
+    vault_id = "f1245088566efd873af926569ab5788a8ae280d0"
+
+    app_connector.vault.get_attachment(
+        vault_id=vault_id.upper(), file_name=filename, container_id=1
+    )
+
+    params = mock_get_vault.calls.last.request.url.params
+    assert literal_eval(params["_filter_name"]) == filename
+    assert literal_eval(params["_filter_vault_document__hash"]) == vault_id
+    assert params["_filter_container_id"] == "1"
+
+
+def test_vault_lookup_with_malformed_id_makes_no_request(app_connector, httpx2_mock):
+    assert (
+        app_connector.vault.get_attachment(
+            vault_id="not-a-vault-id", file_name="report.txt", container_id=1
+        )
+        == []
+    )
+    assert not httpx2_mock.calls
+
+
+def test_offline_vault_lookup_matches_all_supplied_criteria(app_connector):
+    app_connector.client.headers.pop("X-CSRFToken")
+    vault = app_connector.vault
+    vault_id = vault.add_attachment(1, "/tmp/source.txt", "report.txt")
+    archive_id = vault.add_attachment(1, "/tmp/report.txt", "archive-report.txt")
+    other_container_id = vault.add_attachment(2, "/tmp/source.txt", "report.txt")
+
+    assert {item.vault_id for item in vault.get_attachment(file_name="report.txt")} == {
+        vault_id,
+        other_container_id,
+    }
+    assert vault.get_attachment(file_name="Report.txt") == []
+    assert [
+        item.vault_id
+        for item in vault.get_attachment(
+            vault_id=vault_id.upper(), file_name="report.txt", container_id=1
+        )
+    ] == [vault_id]
+    assert vault.get_attachment(vault_id=archive_id, file_name="report.txt") == []
+    assert vault.get_attachment(vault_id=vault_id, container_id=2) == []
+
+
 def test_vault_delete_attachment(app_connector):
     app_connector.client.headers.pop("X-CSRFToken")
     vault_id = app_connector.vault.create_attachment(
@@ -322,7 +369,7 @@ def test_vault_delete_attachment_authenticated_client(
         username="username", password="password"
     )
     deleted_files = app_connector.vault.delete_attachment(
-        vault_id="1",
+        vault_id="f1245088566efd873af926569ab5788a8ae280d0",
     )
 
     assert deleted_files == ["test.txt"]
@@ -337,7 +384,7 @@ def test_vault_delete_attachment_authenticated_client_error(
     mock_delete_vault.side_effect = RequestError("Authentication error")
     with pytest.raises(SoarAPIError):
         app_connector.vault.delete_attachment(
-            vault_id="1",
+            vault_id="f1245088566efd873af926569ab5788a8ae280d0",
         )
 
     assert mock_get_vault.called
@@ -351,7 +398,7 @@ def test_vault_delete_attachment_authenticated_client_failed(
     )
     with pytest.raises(SoarAPIError):
         app_connector.vault.delete_attachment(
-            vault_id="1",
+            vault_id="f1245088566efd873af926569ab5788a8ae280d0",
         )
 
     assert mock_get_vault.called
