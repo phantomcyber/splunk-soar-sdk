@@ -12,6 +12,11 @@ bugfix.
 .. dropdown:: SDK 9
    :open:
 
+   .. rubric:: 9.0.1 (2026-12-03)
+
+   * Fix: Match Vault filenames exactly, including quotes and Unicode, and treat
+     malformed vault IDs as having no matches.
+
    .. rubric:: 9.0.0 (2026-12-02)
 
    **Breaking changes:**
