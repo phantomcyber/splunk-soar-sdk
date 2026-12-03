@@ -1,6 +1,6 @@
 # 0001. Select the ES runtime transport by the source of the resolved context
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-02
 - Supersedes: —
 
@@ -18,7 +18,8 @@ no `get_es_transport`. Classic SOAR has no bridge. Adapters can override
 The bundle opts in through a public protocol marker: `soar_sdk.apis.ES_RUNTIME_TRANSPORT_PROTOCOL = 1`,
 an `int` in a module with no imports (so `httpx2` stays a lazy import). The bundle reads it from
 `sys.modules["soar_sdk.apis"]` (`es_poll_api.py:331-340`) and only then returns the placeholder context
-and a transport, otherwise it keeps the loopback path for older SDKs. The marker must therefore ship in
+and a transport; without the marker the bundle's behavior is the bundle's own (the SDK never
+selects a loopback path). The marker must therefore ship in
 the same release as transport selection: a marker without selection would hand the placeholder to a
 direct client, and selection without the marker would never be used.
 

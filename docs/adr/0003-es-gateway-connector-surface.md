@@ -1,6 +1,6 @@
 # 0003. Expose `access_token = None` in gateway mode
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-02
 - Supersedes: —
 

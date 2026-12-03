@@ -1,6 +1,6 @@
 # 0002. Map gateway outcomes from HTTP status, and amend the "unknown vs did-not-run" criterion
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-02
 - Supersedes: —
 

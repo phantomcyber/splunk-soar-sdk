@@ -182,7 +182,8 @@ unavailable.") and sends nothing.
      - ``FindingConfigurationError`` ("ES polling runtime could not be loaded."),
        nothing is sent.
    * - Older SDK
-     - Unchanged; the bundle keeps its loopback path.
+     - Unchanged; the SDK does not advertise the marker, so the bundle does not
+       offer the gateway.
 
 Gateway outcomes (gateway mode only; direct mode keeps its classification):
 
@@ -204,8 +205,7 @@ Gateway outcomes (gateway mode only; direct mode keeps its classification):
 
 The gateway rejects a request body larger than 1 MiB (serialized JSON) with 413.
 The same status can also follow a Relay failure after the write ran, and status alone
-cannot tell the two apart, so a 413 is never retried. Older SDKs reach the same limit
-through the loopback path. Error messages stay fixed strings; response bodies, tokens
+cannot tell the two apart, so a 413 is never retried. The limit is enforced by the gateway, not the SDK. Error messages stay fixed strings; response bodies, tokens
 and the gateway address never appear in a message, ``__cause__`` or ``__context__``.
 
 In polling, retry eligibility follows each finding's latest attempt. When an
