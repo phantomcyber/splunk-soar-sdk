@@ -746,7 +746,7 @@ def test_direct_bulk_interrupt_cancels_pending_requests_without_waiting(mocker):
     cleanup.call_args.kwargs["target"]()
     assert pool.shutdown.call_args_list == [
         mocker.call(wait=False, cancel_futures=True),
-        mocker.call(),
+        mocker.call(cancel_futures=True),
     ]
     client.close.assert_called_once_with()
 

@@ -639,63 +639,68 @@ def _create_es_findings_bulk(
                 return failure_row(index, error)
             return FindingCreateResult(index=index, finding_id=response["finding_id"])
 
-        sent = _gateway_bulk(sorted(prepared), shared, send)
+        client = _own_transport(
+            shared,
+            timeout=_ES_FINDING_TIMEOUT,
+            follow_redirects=False,
+            pool_size=min(len(prepared), _MAX_CONCURRENT_FINDING_CREATES),
+        )
+        sent = _run_bulk(sorted(prepared), client, send, suppress_close_errors=True)
         merged = {**failed_rows, **sent}
         return _bulk_envelope([merged[index] for index in sorted(merged)])
 
     if len(findings) < 2:
         results = [create(item) for item in indexed_findings]
     else:
-        workers = min(len(findings), _MAX_CONCURRENT_FINDING_CREATES)
-        executor = ThreadPoolExecutor(max_workers=workers)
+        pool_size = min(len(findings), _MAX_CONCURRENT_FINDING_CREATES)
         client = httpx2.Client(
             timeout=_ES_FINDING_TIMEOUT,
             follow_redirects=False,
             limits=httpx2.Limits(
-                max_connections=workers, max_keepalive_connections=workers
+                max_connections=pool_size, max_keepalive_connections=pool_size
             ),
         )
-
-        def close_batch() -> None:
-            try:
-                executor.shutdown()
-            finally:
-                client.close()
-
-        try:
-            results = list(
-                executor.map(lambda item: create(item, client), indexed_findings)
-            )
-        except BaseException:
-            # Let ingestion report its timeout immediately. Requests already
-            # in flight keep their deadlines and release the pool when done.
-            executor.shutdown(wait=False, cancel_futures=True)
-            Thread(target=close_batch, daemon=True).start()
-            raise
-        else:
-            close_batch()
+        sent = _run_bulk(
+            range(len(findings)),
+            client,
+            lambda index, shared_client: create(
+                (index, findings[index]), shared_client
+            ),
+            suppress_close_errors=False,
+        )
+        results = [sent[index] for index in sorted(sent)]
     return _bulk_envelope(results)
 
 
-def _gateway_bulk(
+def _run_bulk(
     indexes: Sequence[int],
-    transport: httpx2.BaseTransport,
+    client: httpx2.Client,
     send: Callable[[int, httpx2.Client], FindingCreateResult],
+    *,
+    suppress_close_errors: bool,
 ) -> dict[int, FindingCreateResult]:
-    """Send prepared requests through one gateway transport owned by one client."""
+    """Run ``send`` for each index over one client; close the client exactly once.
+
+    Used by direct and gateway bulk creation alike. The caller builds the client
+    (a direct pool, or one that owns the bundle's transport); this helper owns it
+    from here on and closes it on success, failure and interruption.
+    ``suppress_close_errors`` is the close policy: the gateway path never lets a
+    close failure replace results, while the direct path propagates it as before.
+    """
     workers = min(len(indexes), _MAX_CONCURRENT_FINDING_CREATES)
-    client = _own_transport(
-        transport,
-        timeout=_ES_FINDING_TIMEOUT,
-        follow_redirects=False,
-        pool_size=workers,
-    )
+
+    def close_client() -> None:
+        if suppress_close_errors:
+            with suppress(Exception):
+                client.close()
+        else:
+            client.close()
+
     if len(indexes) < 2:
         try:
             return {index: send(index, client) for index in indexes}
         finally:
-            with suppress(Exception):
-                client.close()
+            close_client()
 
     try:
         executor = ThreadPoolExecutor(max_workers=workers)
@@ -726,7 +731,7 @@ def _gateway_bulk(
                 sends.notify_all()
 
     def close_batch() -> None:
-        # Gateway cleanup errors never replace results or an interruption. The
+        # Cleanup errors never replace results or an interruption. The
         # transport closes exactly once: the first caller cleans up, and any other
         # caller waits until that cleanup has finished.
         with cleanup:
@@ -756,8 +761,7 @@ def _gateway_bulk(
                     continue
         finally:
             try:
-                with suppress(Exception):
-                    client.close()
+                close_client()
             finally:
                 finished.set()
 
