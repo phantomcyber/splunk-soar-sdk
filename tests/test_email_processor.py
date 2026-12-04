@@ -1,10 +1,13 @@
+import hashlib
+import json
 import socket
 import tempfile
-from email.message import Message
+from email.message import EmailMessage, Message
 from pathlib import Path
 from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
+from respx import MockResponse
 
 from soar_sdk.abstract import SOARClient
 from soar_sdk.extras.email import EmailProcessor, ProcessEmailContext
@@ -1118,6 +1121,87 @@ Body."""
     assert ret_val == 1
 
 
+def test_process_email_writes_attachment_and_vault_artifact(
+    app_connector,
+    email_config,
+    mock_post_container,
+    mock_post_vault,
+    mock_get_vault,
+    mock_post_artifact,
+    tmp_path,
+    monkeypatch,
+):
+    vault = app_connector.vault.phantom_vault
+    app_connector.container.set_executing_asset("1")
+    # Model the shared staging volume expected by the Vault REST endpoint.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(vault, "get_vault_tmp_dir", lambda: str(tmp_path))
+    context = ProcessEmailContext(
+        soar=app_connector,
+        vault=vault,
+        app_id="mail",
+        folder_name="INBOX",
+        is_hex=False,
+        action_name="get email",
+        app_run_id=42,
+    )
+    attachment = b"Report bytes.\r\n\x00"
+    vault_id = hashlib.sha1(attachment, usedforsecurity=False).hexdigest()
+    sha256 = hashlib.sha256(attachment).hexdigest()
+    saved_file = tmp_path / "vault-copy.bin"
+
+    def write_attachment(request):
+        upload = json.loads(request.content)
+        saved_file.write_bytes(Path(upload["local_path"]).read_bytes())
+        return MockResponse(201, json={"vault_id": vault_id})
+
+    mock_post_vault.side_effect = write_attachment
+    mock_get_vault.return_value = MockResponse(
+        200,
+        json={
+            "num_pages": 1,
+            "data": [{"metadata": {"sha1": vault_id, "sha256": sha256}}],
+        },
+    )
+    message = EmailMessage()
+    message["From"] = "sender@example.com"
+    message["Subject"] = "Report"
+    message.set_content("See the attached report.")
+    message.add_attachment(
+        attachment,
+        maintype="application",
+        subtype="octet-stream",
+        filename="report.bin",
+    )
+    processor = EmailProcessor(context, email_config)
+
+    status, result = processor.process_email(
+        app_connector, message.as_string(), "mail-123", email_config, 1234567890.0
+    )
+
+    assert (status, result) == (1, "Email Processed")
+    assert mock_post_container.called
+    assert saved_file.read_bytes() == attachment
+    upload = json.loads(mock_post_vault.calls.last.request.content)
+    assert upload["container_id"] == 1
+    assert upload["file_name"] == "report.bin"
+    assert upload["metadata"] == {"action": "get email", "app_run_id": 42}
+    assert not Path(upload["local_path"]).exists()
+    assert (
+        json.loads(
+            mock_get_vault.calls.last.request.url.params["_filter_vault_document__hash"]
+        )
+        == vault_id
+    )
+    artifact = json.loads(mock_post_artifact.calls.last.request.content)
+    assert artifact["name"] == "Vault Artifact"
+    assert artifact["container_id"] == 1
+    assert artifact["cef"]["fileName"] == "report.bin"
+    assert artifact["cef"]["vaultId"] == vault_id
+    assert artifact["cef"]["fileHashSha1"] == vault_id
+    assert artifact["cef"]["fileHashSha256"] == sha256
+
+
 def test_process_email_with_headers(
     mock_context: ProcessEmailContext, email_config: dict[str, bool]
 ) -> None:
@@ -1373,12 +1457,7 @@ def test_handle_file(
 
         curr_file = {"file_path": str(file_path), "file_name": "test.txt"}
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action_name"
-            mock_phantom.APP_JSON_APP_RUN_ID = "app_run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(
                 curr_file, [], 123, 0, run_automation=True
             )
@@ -1404,12 +1483,7 @@ def test_handle_file_no_filename(
 
         curr_file = {"file_path": str(file_path)}
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action_name"
-            mock_phantom.APP_JSON_APP_RUN_ID = "app_run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
@@ -1429,12 +1503,7 @@ def test_handle_file_vault_error(
 
         curr_file = {"file_path": str(file_path), "file_name": "test.txt"}
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action_name"
-            mock_phantom.APP_JSON_APP_RUN_ID = "app_run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 0
@@ -1692,10 +1761,7 @@ def test_handle_save_ingested_with_files(
         file_path.write_text("content")
         files = [{"file_path": str(file_path), "file_name": "test.txt"}]
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            processor._handle_save_ingested(artifacts, container, None, files)
+        processor._handle_save_ingested(artifacts, container, None, files)
 
 
 def test_handle_save_ingested_propagates_file_failure(
@@ -1947,12 +2013,7 @@ def test_handle_file_with_parent_guid(
             "meta_info": {"parentGuid": "parent-guid-123"},
         }
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
@@ -1973,12 +2034,7 @@ def test_handle_file_no_vault_id(
 
         curr_file = {"file_path": str(file_path), "file_name": "test.txt"}
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
@@ -2160,10 +2216,7 @@ def test_parse_results_with_files(
             }
         ]
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            ret_val = processor._parse_results(results)
+        ret_val = processor._parse_results(results)
 
     assert ret_val == 1
 
@@ -2816,10 +2869,7 @@ def test_handle_save_ingested_with_vault_file(
         file_path.write_text("content")
         files = [{"file_path": str(file_path), "file_name": "file.txt"}]
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            processor._handle_save_ingested(artifacts, container, None, files)
+        processor._handle_save_ingested(artifacts, container, None, files)
 
 
 def test_handle_file_added_to_vault(
@@ -2839,10 +2889,7 @@ def test_handle_file_added_to_vault(
         file_path.write_text("content")
         curr_file = {"file_path": str(file_path), "file_name": "test.txt"}
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            ret_val, added = processor._handle_file(curr_file, [], 123, 0)
+        ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
     assert added is True
@@ -3833,10 +3880,7 @@ def test_handle_file_empty_cef(
 
         curr_file = {"file_path": str(file_path)}
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            ret_val, added = processor._handle_file(curr_file, [], 123, 0)
+        ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
 
@@ -3859,12 +3903,7 @@ def test_handle_file_with_contains(
 
         curr_file = {"file_path": str(file_path), "file_name": "test.txt"}
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
@@ -3888,12 +3927,7 @@ def test_handle_file_save_artifact_exception(
 
         curr_file = {"file_path": str(file_path), "file_name": "test.txt"}
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 0
@@ -3918,12 +3952,7 @@ def test_handle_file_with_filename_only(
 
         curr_file = {"file_path": str(file_path), "file_name": "custom_name.txt"}
 
-        with (
-            patch.dict("sys.modules", {"magic": None}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
+        with patch.dict("sys.modules", {"magic": None}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
@@ -3967,10 +3996,7 @@ def test_handle_file_empty_cef_no_filename_no_vault(
 
         curr_file = {"file_path": str(file_path), "meta_info": {}}
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            ret_val, added = processor._handle_file(curr_file, [], 123, 0)
+        ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
     assert added == 1
@@ -3997,12 +4023,7 @@ def test_handle_file_with_file_contains(
         mock_magic = MagicMock()
         mock_magic.from_file.return_value = "PDF document"
 
-        with (
-            patch.dict("sys.modules", {"magic": mock_magic}),
-            patch("soar_sdk.extras.email.processor.phantom") as mock_phantom,
-        ):
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
+        with patch.dict("sys.modules", {"magic": mock_magic}):
             ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
@@ -4207,10 +4228,7 @@ def test_handle_file_cef_empty_returns_early(
 
         curr_file = {"file_path": str(file_path)}
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            ret_val, added = processor._handle_file(curr_file, [], 123, 0)
+        ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
 
@@ -4490,10 +4508,7 @@ def test_handle_file_no_vault_no_filename_empty_meta(
 
         curr_file = {"file_path": str(file_path), "meta_info": {}, "file_name": None}
 
-        with patch("soar_sdk.extras.email.processor.phantom") as mock_phantom:
-            mock_phantom.APP_JSON_ACTION_NAME = "action"
-            mock_phantom.APP_JSON_APP_RUN_ID = "run_id"
-            ret_val, added = processor._handle_file(curr_file, [], 123, 0)
+        ret_val, added = processor._handle_file(curr_file, [], 123, 0)
 
     assert ret_val == 1
 
