@@ -125,7 +125,15 @@ def clients(monkeypatch, httpx2_mock):
     record = Clients()
     real = httpx2.Client
 
+    # A class, not a function: Python 3.13 evaluates ``httpx2.Client | None``
+    # annotations when a function is defined, which needs a type here.
     class Failing(real):
+        def __init__(self, *args, **kwargs):
+            if record.construct_error is not None:
+                raise record.construct_error
+            (record.gateway if "transport" in kwargs else record.direct).append(kwargs)
+            super().__init__(*args, **kwargs)
+
         def close(self):
             super().close()
             if record.close_error is not None:
@@ -136,13 +144,7 @@ def clients(monkeypatch, httpx2_mock):
             if record.close_error is not None:
                 raise record.close_error
 
-    def make(*args, **kwargs):
-        if record.construct_error is not None:
-            raise record.construct_error
-        (record.gateway if "transport" in kwargs else record.direct).append(kwargs)
-        return Failing(*args, **kwargs)
-
-    monkeypatch.setattr(es.httpx2, "Client", make)
+    monkeypatch.setattr(es.httpx2, "Client", Failing)
     return record
 
 

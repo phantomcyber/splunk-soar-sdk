@@ -121,11 +121,14 @@ def client_spy(monkeypatch):
     built = []
     real = httpx2.Client
 
-    def make(*args, **kwargs):
-        built.append(kwargs)
-        return real(*args, **kwargs)
+    # A class, not a function: Python 3.13 evaluates ``httpx2.Client | None``
+    # annotations when a function is defined, which needs a type here.
+    class Spy(real):
+        def __init__(self, *args, **kwargs):
+            built.append(kwargs)
+            super().__init__(*args, **kwargs)
 
-    monkeypatch.setattr(httpx2, "Client", make)
+    monkeypatch.setattr(httpx2, "Client", Spy)
     return built
 
 
@@ -538,13 +541,14 @@ def test_retry_time_client_construction_failure_preserves_earlier_rows(
     built = []
     real = httpx2.Client
 
-    def make(*args, **kwargs):
-        built.append(kwargs)
-        if len(built) == 2:  # the retry acquired a transport, its client fails
-            raise RuntimeError(SECRET)
-        return real(*args, **kwargs)
+    class Failing(real):
+        def __init__(self, *args, **kwargs):
+            built.append(kwargs)
+            if len(built) == 2:  # the retry acquired a transport, its client fails
+                raise RuntimeError(SECRET)
+            super().__init__(*args, **kwargs)
 
-    monkeypatch.setattr(httpx2, "Client", make)
+    monkeypatch.setattr(httpx2, "Client", Failing)
     run = run_poll(direct_app, ["a", "b"], attached=("a",))
     assert run.ok is True
     assert run.result.get_summary()["polling_failed"] is False
