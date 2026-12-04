@@ -1147,24 +1147,23 @@ class EmailProcessor:
 
         contains = get_file_contains(local_file_path)
 
-        vault_attach_dict: dict[str, Any] = {}
-
         if not file_name:
             file_name = Path(local_file_path).name
 
         logger.debug(f"Vault file name: {file_name}")
 
-        vault_attach_dict[phantom.APP_JSON_ACTION_NAME] = self.context.action_name  # type: ignore[attr-defined]
-        vault_attach_dict[phantom.APP_JSON_APP_RUN_ID] = self.context.app_run_id  # type: ignore[attr-defined]
-
         file_name = decode_uni_string(file_name, file_name)
+        vault_metadata: dict[str, Any] = {
+            "action": self.context.action_name,
+            "app_run_id": self.context.app_run_id,
+        }
 
         try:
             vault_id = self.context.vault.add_attachment(
                 container_id=container_id,
                 file_location=local_file_path,
                 file_name=file_name,
-                metadata=vault_attach_dict,
+                metadata=vault_metadata,
             )
         except Exception as e:
             logger.debug(f"Error adding file to vault: {e}")
