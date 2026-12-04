@@ -27,9 +27,17 @@ from typing import Any
 from urllib.parse import urlparse
 
 import extract_msg
-from bs4 import BeautifulSoup, UnicodeDammit  # type: ignore[attr-defined]
+from bs4 import BeautifulSoup
 
-from soar_sdk.extras.email.utils import URI_REGEX, clean_url, decode_uni_string, is_ip
+from soar_sdk.extras.email.utils import (
+    URI_REGEX,
+    clean_url,
+    decode_mime_text,
+    decode_uni_string,
+    is_email_body,
+    is_ip,
+    sanitize_attachment_name,
+)
 from soar_sdk.logging import getLogger
 
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -162,16 +170,6 @@ def _get_charset(part: Message) -> str:
     return charset if charset else "utf-8"
 
 
-def _decode_payload(payload: bytes, charset: str) -> str:
-    try:
-        return UnicodeDammit(payload).unicode_markup.encode("utf-8").decode("utf-8")
-    except Exception:
-        try:
-            return payload.decode(charset)
-        except Exception:
-            return payload.decode("utf-8", errors="replace")
-
-
 def _extract_urls_from_content(content: str, urls: set[str], is_html: bool) -> None:
     if is_html:
         try:
@@ -229,49 +227,25 @@ def extract_email_headers(mail: Message, email_id: str | None = None) -> EmailHe
 
 def extract_email_body(mail: Message) -> EmailBody:
     """Extract plain text and HTML body from a parsed email Message."""
-    body = EmailBody()
-    charset = _get_charset(mail)
-    body.charset = charset
-
-    if not mail.is_multipart():
-        payload = mail.get_payload(decode=True)
-        if payload and isinstance(payload, bytes):
-            content_type = mail.get_content_type()
-            decoded = _decode_payload(payload, charset)
-            if content_type == "text/html":
-                body.html = decoded
-            else:
-                body.plain_text = decoded
-        return body
-
     plain_parts: list[str] = []
     html_parts: list[str] = []
     for part in _walk_mime_parts(mail):
-        if part.is_multipart():
-            continue
-
-        content_type = part.get_content_type()
-        content_disp = str(part.get("Content-Disposition") or "")
-
-        if "attachment" in content_disp.lower():
+        if not is_email_body(part):
             continue
 
         payload = part.get_payload(decode=True)
         if not payload or not isinstance(payload, bytes):
             continue
 
-        part_charset = _get_charset(part)
-        decoded = _decode_payload(payload, part_charset)
+        decoded = decode_mime_text(payload, part.get_content_charset())
+        parts = html_parts if part.get_content_type() == "text/html" else plain_parts
+        parts.append(decoded)
 
-        if content_type == "text/plain":
-            plain_parts.append(decoded)
-        elif content_type == "text/html":
-            html_parts.append(decoded)
-
-    body.plain_text = "\n".join(plain_parts) or None
-    body.html = "\n".join(html_parts) or None
-
-    return body
+    return EmailBody(
+        plain_text="\n".join(plain_parts) or None,
+        html="\n".join(html_parts) or None,
+        charset=_get_charset(mail),
+    )
 
 
 def extract_email_urls(mail: Message) -> list[str]:
@@ -293,25 +267,16 @@ def extract_email_attachments(
     """Extract attachment metadata from a parsed email Message."""
     attachments: list[EmailAttachment] = []
 
-    if not mail.is_multipart():
-        return attachments
-
     for part in _walk_mime_parts(mail):
-        if part.is_multipart():
+        if part.is_multipart() or is_email_body(part):
             continue
 
-        content_disp = str(part.get("Content-Disposition") or "")
         content_type = part.get_content_type()
         content_id = part.get("Content-ID")
 
-        filename = part.get_filename()
-        if not filename:
-            if "attachment" not in content_disp.lower():
-                continue
-            filename = "unnamed_attachment"
-
-        filename = _decode_header_value(filename) or filename
-        is_inline = "inline" in content_disp.lower()
+        filename = sanitize_attachment_name(
+            _decode_header_value(part.get_filename()) or "", "unnamed_attachment"
+        )
         raw_payload = part.get_payload(decode=True)
         payload = raw_payload if isinstance(raw_payload, bytes) else None
 
@@ -320,7 +285,7 @@ def extract_email_attachments(
             content_type=content_type,
             size=len(payload) if payload else 0,
             content_id=content_id.strip("<>") if content_id else None,
-            is_inline=is_inline,
+            is_inline=part.get_content_disposition() == "inline",
         )
 
         if include_content and payload:
@@ -405,12 +370,14 @@ def extract_email_data(
         )
 
     if isinstance(rfc822_email, bytes):
-        rfc822_email = rfc822_email.decode("utf-8", errors="replace")
-
-    mail = email.message_from_string(rfc822_email)
+        mail = email.message_from_bytes(rfc822_email)
+        raw_email = rfc822_email.decode("utf-8", errors="replace")
+    else:
+        mail = email.message_from_string(rfc822_email)
+        raw_email = rfc822_email
 
     return EmailData(
-        raw_email=rfc822_email,
+        raw_email=raw_email,
         headers=extract_email_headers(mail, email_id),
         body=extract_email_body(mail),
         urls=extract_email_urls(mail),
