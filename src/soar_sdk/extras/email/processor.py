@@ -78,7 +78,6 @@ def validate_url(value: str) -> None:
 
 
 _container_common = {"run_automation": False}
-_artifact_common = {"run_automation": False}
 
 DEFAULT_ARTIFACT_COUNT = 100
 DEFAULT_CONTAINER_COUNT = 100
@@ -321,7 +320,6 @@ class EmailProcessor:
                 continue
 
             artifact: dict[str, Any] = {}
-            artifact.update(_artifact_common)
             artifact["source_data_identifier"] = str(start_index + added_artifacts)
             artifact["cef"] = {cef_key: entry}
             artifact["name"] = artifact_name
@@ -746,7 +744,6 @@ class EmailProcessor:
                 cef_types.update({"emailId": self._email_id_contains})
 
         artifact: dict[str, Any] = {}
-        artifact.update(_artifact_common)
         artifact["name"] = "Email Artifact"
         artifact["cef"] = cef_artifact
         artifact["cef_types"] = cef_types
@@ -820,12 +817,6 @@ class EmailProcessor:
         if container_name is None:
             return APP_ERROR
 
-        container: dict[str, Any] = {}
-        container_data = dict(self._parsed_mail)
-
-        del container_data[PROC_EMAIL_JSON_EMAIL_HEADERS]
-        container.update(_container_common)
-
         if not self.context.is_hex:
             try:
                 folder_hex = hashlib.sha256(self.context.folder_name)  # type: ignore[arg-type]
@@ -870,6 +861,11 @@ class EmailProcessor:
     def _int_process_email(
         self, rfc822_email: str, email_id: str, start_time_epoch: float
     ) -> tuple[int, str, list[dict[str, Any]]]:
+        self._container = {}
+        self._artifacts = []
+        self._attachments = []
+        self._guid_to_hash.clear()
+
         try:
             mail = email.message_from_string(rfc822_email)
         except (RecursionError, ValueError) as e:
@@ -889,9 +885,21 @@ class EmailProcessor:
             logger.debug(message)
             return APP_ERROR, message, []
 
+        container = self._container.copy()
+        if container:
+            run_automation = self._config.get("run_automation") is not False
+            container.update(_container_common)
+            container["on_poll_artifact_policy"] = {
+                "expected_count": len(self._artifacts) + len(self._attachments),
+                "run_automation": run_automation,
+            }
+            if not run_automation:
+                for artifact in self._artifacts:
+                    artifact["run_automation"] = False
+
         results = [
             {
-                "container": self._container,
+                "container": container,
                 "artifacts": self._artifacts,
                 "files": self._attachments,
                 "temp_directory": tmp_dir,
@@ -911,17 +919,21 @@ class EmailProcessor:
         email_headers: list[dict[str, Any]] | None = None,
         attachments_data: list[dict[str, Any]] | None = None,
     ) -> tuple[int, str]:
-        """Process an email and extract artifacts."""
+        """Ingest an email and its artifacts.
+
+        Set config["run_automation"] to False to save without triggering automation.
+        """
         self._config = config
+        self._email_id_contains = []
+        self._external_headers = [
+            CaseInsensitiveDict(header) for header in email_headers or ()
+        ]
+        self._external_attachments = []
 
-        if email_headers:
-            for curr_header in email_headers:
-                self._external_headers.append(CaseInsensitiveDict(curr_header))
-
-        if (config[PROC_EMAIL_JSON_EXTRACT_ATTACHMENTS]) and (
-            attachments_data is not None
-        ):
-            self._external_attachments = attachments_data
+        if config[PROC_EMAIL_JSON_EXTRACT_ATTACHMENTS] and attachments_data is not None:
+            self._external_attachments = [
+                attachment.copy() for attachment in attachments_data
+            ]
 
         with contextlib.suppress(Exception):
             self._set_email_id_contains(email_id)
@@ -948,36 +960,22 @@ class EmailProcessor:
     def _save_ingested(
         self, container: dict[str, Any], using_dummy: bool
     ) -> tuple[int, str, int | None]:
-        if using_dummy:
-            cid = container["id"]
-            artifacts = container["artifacts"]
-            for artifact in artifacts:
-                artifact["container_id"] = cid
-            try:
+        artifacts = container.get("artifacts", [])
+        try:
+            cid = (
+                container["id"]
+                if using_dummy
+                else self.context.soar.container.create(
+                    {k: v for k, v in container.items() if k != "artifacts"}
+                )
+            )
+            if cid:
                 for artifact in artifacts:
-                    self.context.soar.artifact.create(artifact)
-                ret_val, message = APP_SUCCESS, "Success"
-                logger.debug(
-                    f"save_artifacts returns, value: {ret_val}, reason: {message}"
-                )
-            except Exception as e:
-                ret_val, message = APP_ERROR, str(e)
-                logger.debug(f"save_artifacts failed: {e}")
-                return ret_val, message, None
-
-            return ret_val, message, cid
-        else:
-            try:
-                cid = self.context.soar.container.create(container)
-                ret_val, message = APP_SUCCESS, "Success"
-                logger.debug(
-                    f"save_container (with artifacts) returns, value: {ret_val}, reason: {message}, id: {cid}"
-                )
-            except Exception as e:
-                ret_val, message, cid = APP_ERROR, str(e), None
-                logger.debug(f"save_container failed: {e}")
-
-            return ret_val, message, cid
+                    self.context.soar.artifact.create({**artifact, "container_id": cid})
+        except Exception as e:
+            logger.debug("Failed to save email container or artifacts: %s", e)
+            return APP_ERROR, str(e), None
+        return APP_SUCCESS, "Success", cid
 
     def _handle_save_ingested(
         self,
@@ -1001,15 +999,17 @@ class EmailProcessor:
         else:
             return APP_ERROR
 
-        for artifact in [
-            x
-            for x in container.get("artifacts", [])
-            if not x.get("source_data_identifier")
-        ]:
-            self._set_sdi(artifact)
-
-        if files and container.get("artifacts"):
-            container["artifacts"][-1]["run_automation"] = False
+        run_automation = self._config.get("run_automation") is not False
+        last_artifact = len(artifacts) - 1
+        for i, artifact in enumerate(artifacts):
+            if not artifact.get("source_data_identifier"):
+                self._set_sdi(artifact, hash_run_automation=False)
+            artifact["run_automation"] = (
+                i == last_artifact
+                and not files
+                and run_automation
+                and artifact.get("run_automation") is not False
+            )
 
         ret_val, message, container_id = self._save_ingested(container, using_dummy)
 
@@ -1058,30 +1058,23 @@ class EmailProcessor:
                 if not container:
                     continue
 
-                container.update(_container_common)
+                container = {**container, **_container_common}
+                container.pop("on_poll_artifact_policy", None)
 
             else:
                 container = None
 
-            artifacts = result.get("artifacts", [])
-            for _j, artifact in enumerate(artifacts):
-                if not artifact:
-                    continue
-
-                self._set_sdi(artifact)
-
-            if not artifacts:
+            artifacts = [
+                artifact for artifact in result.get("artifacts", []) if artifact
+            ]
+            files = result.get("files", [])
+            if not artifacts and not files:
                 continue
 
-            len_artifacts = len(artifacts)
+            for artifact in artifacts:
+                self._set_sdi(artifact, hash_run_automation=False)
 
-            for j, artifact in enumerate(artifacts):
-                if not artifact:
-                    continue
-
-                if (j + 1) == len_artifacts:
-                    artifact["run_automation"] = True
-
+            for artifact in artifacts:
                 cef_artifact = artifact.get("cef")
                 if "parentGuid" in cef_artifact:
                     parent_guid = cef_artifact.pop("parentGuid")
@@ -1093,7 +1086,7 @@ class EmailProcessor:
                     del cef_artifact["emailGuid"]
 
             save_status = self._handle_save_ingested(
-                artifacts, container, container_id, result.get("files", [])
+                artifacts, container, container_id, files
             )
             if save_status == APP_ERROR:
                 parse_status = APP_ERROR
@@ -1180,7 +1173,6 @@ class EmailProcessor:
             self._add_vault_hashes_to_dictionary(cef_artifact, vault_id)
 
         artifact: dict[str, Any] = {}
-        artifact.update(_artifact_common)
         artifact["container_id"] = container_id
         artifact["name"] = "Vault Artifact"
         artifact["cef"] = cef_artifact
@@ -1188,6 +1180,8 @@ class EmailProcessor:
         if contains:
             artifact["cef_types"] = {"vaultId": contains, "cs6": contains}
         self._set_sdi(artifact)
+        if self._config.get("run_automation") is False:
+            artifact["run_automation"] = False
 
         if "parentGuid" in cef_artifact:
             parent_guid = cef_artifact.pop("parentGuid")
@@ -1205,7 +1199,9 @@ class EmailProcessor:
 
         return ret_val, ret_val
 
-    def _set_sdi(self, input_dict: dict[str, Any]) -> int:
+    def _set_sdi(
+        self, input_dict: dict[str, Any], *, hash_run_automation: bool | None = None
+    ) -> int:
         input_dict.pop("source_data_identifier", None)
 
         input_dict_hash = input_dict
@@ -1215,7 +1211,7 @@ class EmailProcessor:
         curr_email_guid = None
 
         if cef is not None and (("parentGuid" in cef) or ("emailGuid" in cef)):
-            input_dict_hash = deepcopy(input_dict)
+            input_dict_hash = deepcopy(input_dict_hash)
             cef = input_dict_hash["cef"]
             if "parentGuid" in cef:
                 del cef["parentGuid"]
@@ -1223,6 +1219,9 @@ class EmailProcessor:
             if curr_email_guid is not None:
                 del cef["emailGuid"]
 
+        if hash_run_automation is not None:
+            # Keep existing email artifact IDs independent of the save policy.
+            input_dict_hash = {**input_dict_hash, "run_automation": hash_run_automation}
         input_dict["source_data_identifier"] = create_dict_hash(input_dict_hash)
 
         if curr_email_guid:
