@@ -152,7 +152,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-concurrency = ["multiprocessing"]
+concurrency = ["multiprocessing", "thread"]
 source = ["src/soar_sdk"]
 omit = [
     "src/soar_sdk/shims/*", # shims for BaseConnector, should not need testing

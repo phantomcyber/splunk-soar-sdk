@@ -29,6 +29,7 @@ from soar_sdk.apis._es_findings import (
     _create_es_finding,
     _create_es_findings_bulk,
     _get_runtime_es_context,
+    _transport_factory_for,
 )
 from soar_sdk.apis.artifact import Artifact
 from soar_sdk.apis.attachments import Attachments
@@ -154,9 +155,15 @@ class SOARClient(Generic[SummaryType]):
         """
         es_context = self._get_es_finding_context()
         if es_context is not None:
+            # Decide from the context object itself, before unpacking it.
+            factory = _transport_factory_for(es_context)
             base_url, token = es_context
             return _create_es_finding(
-                finding, base_url=base_url, token=token, idempotency_key=idempotency_key
+                finding,
+                base_url=base_url,
+                token=token,
+                idempotency_key=idempotency_key,
+                transport_factory=factory,
             )
         if idempotency_key is not None:
             raise FindingConfigurationError(
@@ -206,12 +213,14 @@ class SOARClient(Generic[SummaryType]):
                 raise FindingConfigurationError(
                     "SOAR container IDs are unsupported for direct ES finding creation."
                 )
+            factory = _transport_factory_for(es_context)
             base_url, token = es_context
             return _create_es_findings_bulk(
                 findings,
                 base_url=base_url,
                 token=token,
                 idempotency_keys=idempotency_keys,
+                transport_factory=factory,
             )
         if idempotency_keys is not None:
             raise FindingConfigurationError(

@@ -9,6 +9,7 @@ __lazy_modules__ = {
     "sys",
     "soar_sdk.abstract",
     "soar_sdk.action_results",
+    "soar_sdk.apis._es_findings",
     "soar_sdk.app",
     "soar_sdk.exceptions",
     "soar_sdk.decorators._es_poll_attachments",
@@ -34,6 +35,7 @@ import httpx2
 
 from soar_sdk.abstract import SOARClient
 from soar_sdk.action_results import ActionResult
+from soar_sdk.apis._es_findings import _RuntimeTransportError
 from soar_sdk.decorators._es_poll_attachments import (
     _queue_poll_attachment_links,
     _upload_poll_attachments,
@@ -130,7 +132,18 @@ def _create_poll_findings(
             idempotency_keys=[idempotency_keys[index] for index in indexes],
         )["results"]
 
+    # Gateway 502/504 rows are unknown outcomes (the write may have run). They are
+    # kept for final reporting only; retry eligibility follows the latest attempt.
+    unknown: dict[int, dict[str, Any]] = {}
+
+    def remember(row: dict[str, Any]) -> None:
+        if row.get("error_code") == "timeout" and row.get("status_code") in {502, 504}:
+            unknown[row["index"]] = row
+
     results = create(list(range(len(payloads))))
+    for row in results:
+        if not row["success"]:
+            remember(row)
     for delay in (1, 2):
         pending = [
             index
@@ -141,10 +154,23 @@ def _create_poll_findings(
         if not pending:
             break
         sleep(delay)
-        retried = create(pending)
+        try:
+            retried = create(pending)
+        except _RuntimeTransportError:
+            # Transport setup failed before any retry POST: keep the earlier rows
+            # so successful creates are still linked and checkpointed.
+            break
         for result in retried:
             index = pending[result["index"]]
-            results[index] = {**result, "index": index}
+            row = {**result, "index": index}
+            results[index] = row
+            if row["success"]:
+                unknown.pop(index, None)
+            else:
+                remember(row)
+    # A later success removed its entry, so everything left ended unsuccessful.
+    for index, row in unknown.items():
+        results[index] = row
     return results
 
 
