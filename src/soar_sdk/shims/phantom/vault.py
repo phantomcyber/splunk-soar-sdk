@@ -2,8 +2,10 @@ __lazy_modules__ = {
     "abc",
     "datetime",
     "hashlib",
+    "json",
     "pathlib",
     "random",
+    "re",
     "secrets",
     "soar_sdk.abstract",
     "soar_sdk.apis.utils",
@@ -230,23 +232,31 @@ if _soar_is_available:
 
 else:
     import hashlib
+    import json
     import random
+    import re
     import secrets
     import tempfile
     from datetime import datetime
     from pathlib import Path
+    from typing import NamedTuple
 
     from soar_sdk.apis.utils import get_request_iter_pages, is_client_authenticated
     from soar_sdk.logging import getLogger
     from soar_sdk.models.vault_attachment import VaultAttachment
 
     VAULT_ENDPOINT = "rest/container_attachment"
+    VAULT_ID_PATTERN = re.compile(r"[0-9a-f]{40}")
     logger = getLogger()
+
+    class _LocalVaultEntry(NamedTuple):
+        attachment: VaultAttachment
+        directory: tempfile.TemporaryDirectory[str] | None = None
 
     class PhantomVaultFallback(VaultBase):
         def __init__(self, soar_client: "SOARClient") -> None:
             super().__init__(soar_client)
-            self.__storage: dict[str, VaultAttachment] = {}
+            self.__storage: dict[str, _LocalVaultEntry] = {}
 
         def get_vault_tmp_dir(self) -> str:
             return "/opt/phantom/vault/tmp"
@@ -283,34 +293,36 @@ else:
                     "Failed to add attachment to the Vault: NONE_GIVEN",
                 )
             else:
-                with tempfile.TemporaryDirectory() as temp_dir:
-                    file_path = Path(temp_dir) / file_name
-                    if isinstance(file_content, bytes):
-                        file_content = file_content.decode("utf-8")
-                    file_path.write_text(file_content)
-
-                db_id = random.randint(1, 1000000)  # noqa: S311, this number is not used in cryptographic operations
-                doc_id = random.randint(1, 1000000)  # noqa: S311, this number is not used in cryptographic operations
                 vault_id = secrets.token_hex(20)
-                self.__storage[vault_id] = VaultAttachment(
-                    id=db_id,
-                    name=file_name,
-                    container_id=container_id,
-                    container="test_container",
-                    created_via="upload",
-                    create_time=datetime.now(UTC).isoformat(),
-                    user="Phantom User",
-                    vault_document=doc_id,
-                    vault_id=vault_id,
-                    mime_type="text/plain",
-                    es_attachment_id=None,
-                    hash=hashlib.sha256(file_content.encode("utf-8")).hexdigest(),
-                    size=len(file_content),
-                    path=str(file_path),
-                    metadata=metadata or {},
-                    aka=[],
-                    contains=[],
+                content = (
+                    file_content
+                    if isinstance(file_content, bytes)
+                    else file_content.encode("utf-8")
                 )
+                directory = tempfile.TemporaryDirectory()
+                try:
+                    file_path = Path(directory.name) / vault_id
+                    file_path.write_bytes(content)
+                    attachment = VaultAttachment(
+                        id=random.randint(1, 1000000),  # noqa: S311, non-cryptographic record ID
+                        name=file_name,
+                        container_id=container_id,
+                        container="test_container",
+                        created_via="upload",
+                        create_time=datetime.now(UTC).isoformat(),
+                        user="Phantom User",
+                        vault_document=random.randint(1, 1000000),  # noqa: S311, non-cryptographic record ID
+                        vault_id=vault_id,
+                        mime_type="text/plain",
+                        hash=hashlib.sha256(content).hexdigest(),
+                        size=len(content),
+                        path=str(file_path),
+                        metadata=metadata or {},
+                    )
+                except BaseException:
+                    directory.cleanup()
+                    raise
+                self.__storage[vault_id] = _LocalVaultEntry(attachment, directory)
 
             return vault_id
 
@@ -357,7 +369,7 @@ else:
                 doc_id = random.randint(1, 1000000)  # noqa: S311, this number is not used in cryptographic operations
                 vault_id = secrets.token_hex(20)
                 file_content = secrets.token_hex(32)
-                self.__storage[vault_id] = VaultAttachment(
+                attachment = VaultAttachment(
                     id=db_id,
                     name=file_name,
                     container_id=container_id,
@@ -376,6 +388,7 @@ else:
                     aka=[],
                     contains=[],
                 )
+                self.__storage[vault_id] = _LocalVaultEntry(attachment)
 
             return vault_id
 
@@ -390,16 +403,20 @@ else:
                 raise ValueError(
                     "Must provide either vault_id, file_name or container_id when getting a file from the Vault."
                 )
+            if vault_id:
+                vault_id = vault_id.lower()
+                if VAULT_ID_PATTERN.fullmatch(vault_id) is None:
+                    return []
 
             results: list[VaultAttachmentRecord] = []
             if is_client_authenticated(self.soar_client.client):
                 query_params: dict[str, str | int] = {"pretty": ""}
                 if vault_id:
-                    query_params["_filter_vault_document__hash"] = (
-                        f'"{vault_id.lower()}"'
-                    )
+                    query_params["_filter_vault_document__hash"] = json.dumps(vault_id)
                 if file_name:
-                    query_params["_filter_name"] = f'"{file_name}"'
+                    query_params["_filter_name"] = json.dumps(
+                        file_name, ensure_ascii=False
+                    )
                 if container_id:
                     query_params["_filter_container_id"] = container_id
 
@@ -414,17 +431,15 @@ else:
                             res[key[8:]] = res.pop(key)
                         results.append(res)
             else:
-                if vault_id:
-                    res = self.__storage.get(vault_id)
-                    if res:
-                        results.append(res.model_dump())
-
-                if any((container_id, file_name)):
-                    for _, res in self.__storage.items():
-                        if (
-                            file_name and file_name in res.path
-                        ) or container_id == res.container_id:
-                            results.append(res.model_dump())
+                for entry in self.__storage.copy().values():
+                    attachment = entry.attachment
+                    if vault_id and vault_id != attachment.vault_id:
+                        continue
+                    if file_name and file_name != attachment.name:
+                        continue
+                    if container_id and container_id != attachment.container_id:
+                        continue
+                    results.append(attachment.model_dump())
 
             return results
 
@@ -457,7 +472,11 @@ else:
                         error_msg = f"Failed to delete attachment from the Vault: {response.text}"
                         raise SoarAPIError(error_msg)
                 else:
-                    self.__storage.pop(attachment_id)
+                    entry = self.__storage.get(attachment_id)
+                    if entry is not None and entry.directory is not None:
+                        entry.directory.cleanup()
+                    if self.__storage.pop(attachment_id, None) is None:
+                        continue
 
                 deleted_file_names.append(attachment_name)
 

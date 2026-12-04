@@ -9,8 +9,27 @@ Increments to the major version number imply a breaking change, to the minor
 version imply a new feature, and to the patch version imply a non-breaking
 bugfix.
 
-.. dropdown:: SDK 8
+.. dropdown:: SDK 9
    :open:
+
+   .. rubric:: 9.0.1 (2026-12-03)
+
+   * Fix: Match Vault filenames exactly, including quotes and Unicode, and treat
+     malformed vault IDs as having no matches.
+
+   .. rubric:: 9.0.0 (2026-12-02)
+
+   **Breaking changes:**
+
+   * Fix: Breaking: The app CLI no longer reads passwords from ``--soar-password``.
+     Set ``PHANTOM_PASSWORD`` for automation and remove the option from scripts.
+     The CLI prompts without echo for interactive SOAR authentication.
+
+.. dropdown:: SDK 8
+
+   .. rubric:: 8.1.1 (2026-12-01)
+
+   * Fix: Reuse compatible stable-ABI dependency wheels across supported Python versions when building an app package.
 
    .. rubric:: 8.1.0 (2026-11-30)
 

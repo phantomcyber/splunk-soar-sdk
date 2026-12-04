@@ -43,6 +43,10 @@ jobs:
           retention-days: 1
 
   integration-test:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on:
       - codebuild-github-splunk-soar-sdk-integration-tests-${{ github.run_id }}-${{ github.run_attempt }}
       - image:custom-linux-875003031410.dkr.ecr.us-west-1.amazonaws.com/soar-connectors/pytest:6abbbe275a28d5b8bf18d3384a19aa68e9c242d0
@@ -179,11 +183,15 @@ jobs:
           retention-days: 1
 
   es-poll-test:
+    if: >-
+      vars.PHANTOM_INSTANCE_ES_IP != '' &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository))
     runs-on:
       - codebuild-github-splunk-soar-sdk-integration-tests-${{ github.run_id }}-${{ github.run_attempt }}
       - image:custom-linux-875003031410.dkr.ecr.us-west-1.amazonaws.com/soar-connectors/pytest:6abbbe275a28d5b8bf18d3384a19aa68e9c242d0
     needs: build-example-apps
-    if: ${{ vars.PHANTOM_INSTANCE_ES_IP != '' }}
     env:
       PHANTOM_URL: "https://${{ vars.PHANTOM_INSTANCE_ES_IP }}"
       PHANTOM_USERNAME: ${{ vars.PHANTOM_USERNAME }}
@@ -264,11 +272,14 @@ jobs:
     runs-on: ubuntu-latest
     needs: [integration-test, es-poll-test]
     if: always()
+    env:
+      INTEGRATION_TESTS_SKIPPED: ${{ needs.integration-test.result == 'skipped' && needs.es-poll-test.result == 'skipped' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Download all test results
+        if: env.INTEGRATION_TESTS_SKIPPED != 'true'
         uses: actions/download-artifact@v4
         with:
           pattern: integration-test-results-*
@@ -277,6 +288,11 @@ jobs:
 
       - name: Generate test summary
         run: |
+          if [[ "$INTEGRATION_TESTS_SKIPPED" == "true" ]]; then
+            echo "Integration tests were skipped." > test-summary.md
+            exit 0
+          fi
+
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           python3 .github/scripts/generate_test_summary.py all-test-results/ test-summary.md "$RUN_URL"
 

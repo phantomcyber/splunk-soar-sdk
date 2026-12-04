@@ -1,6 +1,8 @@
 import json
-import os
+import sys
+import warnings
 from collections.abc import Iterator
+from getpass import GetPassWarning
 from io import BytesIO
 from pathlib import Path
 from unittest import mock
@@ -246,18 +248,41 @@ def test_parse_args_with_malformed_param_values(
         )
 
 
-def test_with_soar_authentication(app_with_action: App):
-    """Test parsing arguments for an action that requires both asset and parameters."""
+@pytest.mark.parametrize(
+    ("env_password", "legacy_option"),
+    [
+        ("automation-password", []),
+        (None, []),
+        ("", []),
+        ("automation-password", ["--soar-password", "legacy-password"]),
+        ("", ["--soar-password", "legacy-password"]),
+    ],
+)
+def test_with_soar_authentication(
+    app_with_action: App,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: pytest_mock.MockerFixture,
+    env_password: str | None,
+    legacy_option: list[str],
+):
+    """Use the environment first and prompt for interactive sign-in."""
     runner = AppCliRunner(app_with_action)
 
-    # Get the real action from our fixture
     action = runner.app.actions_manager.get_action("test_action")
     assert action is not None
     action.params_class = None
-    os.environ["PHANTOM_PASSWORD"] = "password"
+    if env_password is None:
+        monkeypatch.delenv("PHANTOM_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("PHANTOM_PASSWORD", env_password)
+    mocker.patch.object(sys.stdin, "isatty", return_value=True)
+    prompt = mocker.patch(
+        "soar_sdk.app_cli_runner.getpass", return_value="interactive-password"
+    )
 
     args = runner.parse_args(
         [
+            *legacy_option,
             "--soar-url",
             "10.34.5.6",
             "--soar-user",
@@ -266,38 +291,142 @@ def test_with_soar_authentication(app_with_action: App):
             "test_action",
         ]
     )
-    del os.environ["PHANTOM_PASSWORD"]
-
+    password = env_password or "interactive-password"
+    if env_password:
+        prompt.assert_not_called()
+    else:
+        prompt.assert_called_once_with("SOAR password: ")
     assert args.soar_url == "10.34.5.6"
     assert args.soar_user == "soar_local_admin"
-    assert args.soar_password == "password"
+    assert args.soar_password == password
 
     input_data = json.loads(args.raw_input_data)
     assert input_data["soar_auth"]["phantom_url"] == "https://10.34.5.6"
     assert input_data["soar_auth"]["username"] == "soar_local_admin"
-    assert input_data["soar_auth"]["password"] == "password"
+    assert input_data["soar_auth"]["password"] == password
 
 
-def test_bas_soar_auth_params(app_with_action: App):
-    """Test parsing arguments for an action that requires both asset and parameters."""
+def test_missing_soar_user(app_with_action: App, monkeypatch: pytest.MonkeyPatch):
+    """Reject an incomplete SOAR login for an action."""
     runner = AppCliRunner(app_with_action)
-
-    # Get the real action from our fixture
     action = runner.app.actions_manager.get_action("test_action")
     assert action is not None
     action.params_class = None
+    monkeypatch.delenv("PHANTOM_USER", raising=False)
 
     with pytest.raises(SystemExit):
-        runner.parse_args(
-            [
-                "--soar-url",
-                "10.34.5.6",
-                "--soar-user",
-                "soar_local_admin",
-                "action",
-                "test_action",
-            ]
+        runner.parse_args(["--soar-url", "10.34.5.6", "action", "test_action"])
+
+
+@pytest.mark.parametrize(
+    ("interactive", "url", "diagnostic"),
+    [
+        (False, "https://soar.example.com", "Set PHANTOM_PASSWORD"),
+        (True, None, "Set --soar-url or PHANTOM_BASE_URL"),
+    ],
+)
+def test_soar_auth_does_not_prompt_without_a_terminal_or_url(
+    app_with_action: App,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: pytest_mock.MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+    interactive: bool,
+    url: str | None,
+    diagnostic: str,
+):
+    """Give migration guidance when the CLI cannot prompt."""
+    monkeypatch.delenv("PHANTOM_PASSWORD", raising=False)
+    monkeypatch.delenv("PHANTOM_BASE_URL", raising=False)
+    if url:
+        monkeypatch.setenv("PHANTOM_BASE_URL", url)
+    mocker.patch.object(sys.stdin, "isatty", return_value=interactive)
+    prompt = mocker.patch("soar_sdk.app_cli_runner.getpass")
+
+    with pytest.raises(SystemExit):
+        AppCliRunner(app_with_action).parse_args(
+            ["--soar-user", "admin", "action", "test_action"]
         )
+
+    prompt.assert_not_called()
+    assert diagnostic in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("outcome", "diagnostic"),
+    [
+        ("echo", "Unable to read the SOAR password without echo"),
+        ("eof", "Unable to read the SOAR password without echo"),
+        ("empty", "A SOAR password is required"),
+    ],
+)
+def test_soar_password_prompt_errors(
+    app_with_action: App,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: pytest_mock.MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+    outcome: str,
+    diagnostic: str,
+):
+    """Stop when password entry fails or getpass would echo input."""
+    monkeypatch.delenv("PHANTOM_PASSWORD", raising=False)
+    mocker.patch.object(sys.stdin, "isatty", return_value=True)
+
+    def read_password(_prompt: str) -> str:
+        if outcome == "echo":
+            warnings.warn("Password input may be echoed.", GetPassWarning, stacklevel=2)
+            pytest.fail("getpass fallback was allowed")
+        if outcome == "eof":
+            raise EOFError
+        return ""
+
+    mocker.patch("soar_sdk.app_cli_runner.getpass", side_effect=read_password)
+    with pytest.raises(SystemExit):
+        AppCliRunner(app_with_action).parse_args(
+            ["--soar-url", "10.34.5.6", "--soar-user", "admin", "action", "test_action"]
+        )
+    assert diagnostic in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("old_option", "use_sys_argv"),
+    [
+        (["--soar-password", "old-cli-secret"], False),
+        (["--soar-password=old-cli-secret"], True),
+        (["--soar-pass=old-cli-secret"], False),
+        (["--soar-password="], False),
+    ],
+)
+def test_legacy_soar_password_option_requires_the_environment_variable(
+    app_with_action: App,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    old_option: list[str],
+    use_sys_argv: bool,
+):
+    """Reject legacy password input when the environment variable is unset."""
+    monkeypatch.delenv("PHANTOM_PASSWORD", raising=False)
+    argv = [*old_option, "action", "test_action"]
+    monkeypatch.setattr(sys, "argv", ["app.py", *argv])
+
+    with pytest.raises(SystemExit):
+        AppCliRunner(app_with_action).parse_args(None if use_sys_argv else argv)
+
+    captured = capsys.readouterr()
+    assert "--soar-password no longer supplies the password" in captured.err
+    assert "PHANTOM_PASSWORD" in captured.err
+    assert "old-cli-secret" not in captured.out + captured.err
+
+
+def test_app_cli_help_documents_password_environment_variable(
+    app_with_action: App, capsys: pytest.CaptureFixture[str]
+):
+    """Advertise the new password inputs in CLI help."""
+    with pytest.raises(SystemExit) as exc_info:
+        AppCliRunner(app_with_action).parse_args(["--help"])
+    assert exc_info.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "PHANTOM_PASSWORD" in help_text
+    assert "--soar-password" not in help_text
 
 
 def test_parse_args_webhook(
@@ -597,6 +726,7 @@ def test_run_webhook_cli_base64(
 def test_webhooks_with_soar_authentication(
     app_with_client_webhook: App,
     tmp_asset_and_param_files: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
     mock_get_any_soar_call,
     mock_post_any_soar_call,
     mocker: pytest_mock.MockerFixture,
@@ -607,6 +737,7 @@ def test_webhooks_with_soar_authentication(
     asset_file, _ = tmp_asset_and_param_files
     asset_json = {"base_url": "https://example.com"}
     asset_file.write_text(json.dumps(asset_json))
+    monkeypatch.setenv("PHANTOM_PASSWORD", "automation-password")
 
     args = runner.parse_args(
         [
@@ -614,8 +745,6 @@ def test_webhooks_with_soar_authentication(
             "10.34.5.6",
             "--soar-user",
             "soar_local_admin",
-            "--soar-password",
-            "password",
             "webhook",
             "test_webhook",
             "--asset-file",

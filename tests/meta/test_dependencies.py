@@ -292,11 +292,131 @@ class TestUvPackage:
 
 
 class TestUvLock:
+    @pytest.mark.parametrize(
+        ("python_versions", "add_new_x86_wheel", "expected_313", "expected_315"),
+        [
+            (None, True, "cp311-abi3", "cp311-abi3"),
+            (None, False, "cp311-abi3", "cp311-abi3"),
+            (["3.13"], True, "cp311-abi3", None),
+            (["3.15"], True, None, "cp315-abi3.abi3t"),
+        ],
+    )
+    def test_reuses_compatible_stable_abi_wheels(
+        self, python_versions, add_new_x86_wheel, expected_313, expected_315
+    ):
+        package = UvPackage(
+            name="sample",
+            version="1.0.0",
+            wheels=[
+                UvWheel(
+                    filename=f"sample-1.0.0-{tag}-manylinux_2_28_{arch}.whl",
+                    hash="sha256:test",
+                )
+                for tag in ("cp311-abi3", "cp315-abi3.abi3t")
+                for arch in ("x86_64", "aarch64")
+                if tag == "cp311-abi3" or arch == "aarch64" or add_new_x86_wheel
+            ],
+            source=UvSource(registry="https://pypi.python.org/simple"),
+        )
+
+        py313, py315 = UvLock.resolve_dependencies([package], python_versions)
+
+        for dependencies, expected in ((py313, expected_313), (py315, expected_315)):
+            if expected is None:
+                assert dependencies.wheel == []
+                continue
+            (dependency,) = dependencies.wheel
+            assert dependency.input_file == (
+                f"wheels/shared/sample-1.0.0-{expected}-manylinux_2_28_x86_64.whl"
+            )
+            assert dependency.input_file_aarch64 == (
+                f"wheels/shared/sample-1.0.0-{expected}-manylinux_2_28_aarch64.whl"
+            )
+
+    @pytest.mark.parametrize(
+        ("tag_313", "tag_315"),
+        [
+            ("cp313-cp313", "cp315-abi3"),
+            ("cp311-abi3", "cp315-cp315"),
+            ("cp311-abi3", "cp315-cp315.abi3"),
+            ("pp313-abi3", "cp315-abi3"),
+            (None, "cp315-abi3"),
+            ("cp313-cp313", None),
+        ],
+    )
+    def test_keeps_separate_wheels_when_an_architecture_cannot_share(
+        self, tag_313, tag_315
+    ):
+        package = UvPackage(
+            name="sample",
+            version="1.0.0",
+            wheels=[
+                UvWheel(
+                    filename=f"sample-1.0.0-{tag}-manylinux_2_28_{arch}.whl",
+                    hash="sha256:test",
+                )
+                for tag, arch in (
+                    ("cp311-abi3", "x86_64"),
+                    ("cp315-abi3", "x86_64"),
+                    (tag_313, "aarch64"),
+                    (tag_315, "aarch64"),
+                )
+                if tag is not None
+            ],
+            source=UvSource(registry="https://pypi.python.org/simple"),
+        )
+
+        py313, py315 = UvLock.resolve_dependencies([package])
+
+        assert py313.wheel[0].input_file == (
+            "wheels/python313/sample-1.0.0-cp311-abi3-manylinux_2_28_x86_64.whl"
+        )
+        assert py315.wheel[0].input_file == (
+            "wheels/python315/sample-1.0.0-cp315-abi3-manylinux_2_28_x86_64.whl"
+        )
+        assert py313.wheel[0].input_file_aarch64 == (
+            f"wheels/python313/sample-1.0.0-{tag_313}-manylinux_2_28_aarch64.whl"
+            if tag_313
+            else None
+        )
+        assert py315.wheel[0].input_file_aarch64 == (
+            f"wheels/python315/sample-1.0.0-{tag_315}-manylinux_2_28_aarch64.whl"
+            if tag_315
+            else None
+        )
+
     def test_missing_package_entry(self):
         lock = UvLock(package=[])
 
         with pytest.raises(LookupError, match="No package 'requests' found in uv.lock"):
             lock.get_package_entry("requests")
+
+    def test_keeps_the_wheel_that_supports_an_older_manylinux_platform(self):
+        package = UvPackage(
+            name="sample",
+            version="1.0.0",
+            wheels=[
+                UvWheel(filename=filename, hash="sha256:test")
+                for arch in ("x86_64", "aarch64")
+                for filename in (
+                    f"sample-1.0.0-cp311-abi3-manylinux_2_28_{arch}.whl",
+                    f"sample-1.0.0-cp315-abi3-manylinux_2_28_{arch}.manylinux_2_17_{arch}.whl",
+                )
+            ],
+            source=UvSource(registry="https://pypi.python.org/simple"),
+        )
+
+        py313, py315 = UvLock.resolve_dependencies([package])
+
+        assert py313.wheel[0].input_file == (
+            "wheels/python313/sample-1.0.0-cp311-abi3-manylinux_2_28_x86_64.whl"
+        )
+        assert py315.wheel[0].input_file == (
+            "wheels/python315/sample-1.0.0-cp315-abi3-manylinux_2_28_x86_64.manylinux_2_17_x86_64.whl"
+        )
+        assert py315.wheel[0].input_file_aarch64 == (
+            "wheels/python315/sample-1.0.0-cp315-abi3-manylinux_2_28_aarch64.manylinux_2_17_aarch64.whl"
+        )
 
     def test_build_package_list(self, fake_uv_lockfile: UvLock):
         packages = fake_uv_lockfile.build_package_list("example-app")

@@ -1,6 +1,10 @@
 import importlib
 import sys
+import tempfile
 import types
+from ast import literal_eval
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -276,6 +280,18 @@ def test_vault_add_attachment_unath_client(app_connector):
     assert vault_entry[0].path == "/opt/phantom/vault/tmp/test.txt"
 
 
+def test_offline_vault_delete_keeps_registered_source_file(app_connector, tmp_path):
+    app_connector.client.headers.pop("X-CSRFToken")
+    source = tmp_path / "source.txt"
+    source.write_text("retain this file")
+    vault = app_connector.vault
+    vault_id = vault.add_attachment(1, str(source), "report.txt")
+
+    assert vault.delete_attachment(vault_id=vault_id) == ["report.txt"]
+    assert vault.get_attachment(vault_id=vault_id) == []
+    assert source.read_text() == "retain this file"
+
+
 def test_vault_add_attachment_exception(app_connector, mock_post_vault):
     mock_post_vault.side_effect = RequestError("Failed to create container")
     with pytest.raises(SoarAPIError):
@@ -300,6 +316,52 @@ def test_vault_add_attachment_failed(app_connector, mock_post_vault):
         )
 
 
+def test_vault_lookup_encodes_exact_rest_filters(app_connector, mock_get_vault):
+    filename = 'archive "December" \\ notes 📎.txt'
+    vault_id = "f1245088566efd873af926569ab5788a8ae280d0"
+
+    app_connector.vault.get_attachment(
+        vault_id=vault_id.upper(), file_name=filename, container_id=1
+    )
+
+    params = mock_get_vault.calls.last.request.url.params
+    assert literal_eval(params["_filter_name"]) == filename
+    assert literal_eval(params["_filter_vault_document__hash"]) == vault_id
+    assert params["_filter_container_id"] == "1"
+
+
+def test_vault_lookup_with_malformed_id_makes_no_request(app_connector, httpx2_mock):
+    assert (
+        app_connector.vault.get_attachment(
+            vault_id="not-a-vault-id", file_name="report.txt", container_id=1
+        )
+        == []
+    )
+    assert not httpx2_mock.calls
+
+
+def test_offline_vault_lookup_matches_all_supplied_criteria(app_connector):
+    app_connector.client.headers.pop("X-CSRFToken")
+    vault = app_connector.vault
+    vault_id = vault.add_attachment(1, "/tmp/source.txt", "report.txt")
+    archive_id = vault.add_attachment(1, "/tmp/report.txt", "archive-report.txt")
+    other_container_id = vault.add_attachment(2, "/tmp/source.txt", "report.txt")
+
+    assert {item.vault_id for item in vault.get_attachment(file_name="report.txt")} == {
+        vault_id,
+        other_container_id,
+    }
+    assert vault.get_attachment(file_name="Report.txt") == []
+    assert [
+        item.vault_id
+        for item in vault.get_attachment(
+            vault_id=vault_id.upper(), file_name="report.txt", container_id=1
+        )
+    ] == [vault_id]
+    assert vault.get_attachment(vault_id=archive_id, file_name="report.txt") == []
+    assert vault.get_attachment(vault_id=vault_id, container_id=2) == []
+
+
 def test_vault_delete_attachment(app_connector):
     app_connector.client.headers.pop("X-CSRFToken")
     vault_id = app_connector.vault.create_attachment(
@@ -308,11 +370,27 @@ def test_vault_delete_attachment(app_connector):
         file_name="test.txt",
         metadata={},
     )
-    assert app_connector.vault.get_attachment(vault_id=vault_id)[0].vault_id == vault_id
+    attachment = app_connector.vault.get_attachment(vault_id=vault_id)[0]
+    storage_path = Path(attachment.path)
+    assert storage_path.is_file()
     deleted_files = app_connector.vault.delete_attachment(
         vault_id=vault_id,
     )
     assert deleted_files == ["test.txt"]
+    assert not storage_path.parent.exists()
+    assert app_connector.vault.get_attachment(vault_id=vault_id) == []
+
+
+def test_offline_vault_delete_with_stale_lookup(app_connector, monkeypatch):
+    app_connector.client.headers.pop("X-CSRFToken")
+    vault = app_connector.vault
+    vault_id = vault.create_attachment(1, "content", "report.txt")
+    shim = vault.phantom_vault
+    records = shim.get_attachment(vault_id=vault_id)
+    assert vault.delete_attachment(vault_id=vault_id) == ["report.txt"]
+
+    monkeypatch.setattr(shim, "get_attachment", Mock(return_value=records))
+    assert vault.delete_attachment(vault_id=vault_id) == []
 
 
 def test_vault_delete_attachment_authenticated_client(
@@ -322,7 +400,7 @@ def test_vault_delete_attachment_authenticated_client(
         username="username", password="password"
     )
     deleted_files = app_connector.vault.delete_attachment(
-        vault_id="1",
+        vault_id="f1245088566efd873af926569ab5788a8ae280d0",
     )
 
     assert deleted_files == ["test.txt"]
@@ -337,7 +415,7 @@ def test_vault_delete_attachment_authenticated_client_error(
     mock_delete_vault.side_effect = RequestError("Authentication error")
     with pytest.raises(SoarAPIError):
         app_connector.vault.delete_attachment(
-            vault_id="1",
+            vault_id="f1245088566efd873af926569ab5788a8ae280d0",
         )
 
     assert mock_get_vault.called
@@ -351,7 +429,7 @@ def test_vault_delete_attachment_authenticated_client_failed(
     )
     with pytest.raises(SoarAPIError):
         app_connector.vault.delete_attachment(
-            vault_id="1",
+            vault_id="f1245088566efd873af926569ab5788a8ae280d0",
         )
 
     assert mock_get_vault.called
@@ -393,11 +471,8 @@ def test_get_iter_pages(app_connector, mock_get_vault):
     assert mock_get_vault.called
 
 
-def test_open_vault_attachment(app_connector, tmp_path):
+def test_open_vault_attachment(app_connector):
     app_connector.client.headers.pop("X-CSRFToken")
-
-    tmp_file = tmp_path / "test.txt"
-    tmp_file.write_text("test content")
 
     vault_id = app_connector.vault.create_attachment(
         container_id=1,
@@ -406,5 +481,55 @@ def test_open_vault_attachment(app_connector, tmp_path):
         metadata={},
     )
     vault_entry = app_connector.vault.get_attachment(vault_id=vault_id)
-    vault_entry[0].path = str(tmp_file)  # Simulate the file path
-    assert vault_entry[0].open().read() == "test content"
+    with vault_entry[0].open() as attachment:
+        assert attachment.read() == "test content"
+
+
+def test_offline_vault_uses_generated_paths_and_preserves_bytes(
+    app_connector, tmp_path, monkeypatch
+):
+    app_connector.client.headers.pop("X-CSRFToken")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    vault = app_connector.vault
+    file_name = "reports/December 📎.bin"
+    content = b"\x00\xff\r\n"
+    first_id = vault.create_attachment(1, content, file_name, {"source": "test"})
+    second_id = vault.create_attachment(1, "café", file_name)
+    entries = {
+        entry.vault_id: entry for entry in vault.get_attachment(file_name=file_name)
+    }
+    first = entries[first_id]
+    second = entries[second_id]
+    paths = [Path(first.path), Path(second.path)]
+
+    assert paths[0] != paths[1]
+    for path, vault_id in zip(paths, (first_id, second_id), strict=True):
+        assert path.parent.parent == tmp_path
+        assert path.name == vault_id
+    assert first.name == second.name == file_name
+    assert first.metadata == {"source": "test"}
+    assert first.size == len(content)
+    assert first.hash == sha256(content).hexdigest()
+    with first.open("rb") as stream:
+        assert stream.read() == content
+    assert second.size == len("café".encode())
+    assert paths[1].read_bytes() == "café".encode()
+
+    assert vault.delete_attachment(vault_id=first_id) == [file_name]
+    assert not paths[0].exists()
+    assert paths[1].is_file()
+    assert vault.delete_attachment(vault_id=second_id) == [file_name]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_offline_vault_discards_failed_write(app_connector, tmp_path, monkeypatch):
+    app_connector.client.headers.pop("X-CSRFToken")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(Path, "write_bytes", Mock(side_effect=OSError("write failed")))
+    vault = app_connector.vault
+
+    with pytest.raises(OSError, match="write failed"):
+        vault.create_attachment(1, "test content", "report.txt")
+
+    assert vault.get_attachment(container_id=1) == []
+    assert list(tmp_path.iterdir()) == []
