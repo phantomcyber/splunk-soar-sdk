@@ -198,7 +198,9 @@ Gateway outcomes (gateway mode only; direct mode keeps its classification):
      - Unknown outcome: the write may have run.
    * - 503
      - ``FindingUnavailableError`` / ``unavailable``
-     - Probably did not run; the SDK does not claim it, because an ES 503 looks the same.
+     - Outcome not established: the gateway may have declined the request, or ES may
+       have returned 503. Status alone cannot tell the two apart, so the SDK reports
+       ``unavailable`` without claiming the write did or did not run.
    * - 413
      - ``FindingValidationError`` / ``validation``
      - Not retried (see below).
