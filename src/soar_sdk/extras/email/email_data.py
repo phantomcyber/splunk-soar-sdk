@@ -30,11 +30,13 @@ import extract_msg
 from bs4 import BeautifulSoup, UnicodeDammit  # type: ignore[attr-defined]
 
 from soar_sdk.extras.email.utils import (
+    DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS,
     URI_REGEX,
     clean_url,
     decode_uni_string,
     is_ip,
     iter_email_addresses,
+    validate_email_address_scan_limit,
 )
 from soar_sdk.logging import getLogger
 
@@ -458,8 +460,14 @@ def extract_domains_from_urls(urls: list[str]) -> list[str]:
     return sorted(domains)
 
 
-def extract_email_addresses_from_body(mail: Message) -> list[str]:
-    """Extract email addresses found in the email body."""
+def extract_email_addresses_from_body(
+    mail: Message, *, max_address_scan_chars: int = DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS
+) -> list[str]:
+    """Extract email addresses within a positive character limit per body.
+
+    The default is 1,048,576 characters for each plain-text or HTML body.
+    """
+    limit = validate_email_address_scan_limit(max_address_scan_chars)
     addresses: set[str] = set()
     body = extract_email_body(mail)
 
@@ -467,7 +475,7 @@ def extract_email_addresses_from_body(mail: Message) -> list[str]:
         if content:
             addresses.update(
                 f"{local}@{domain}".lower()
-                for local, domain in iter_email_addresses(content)
+                for local, domain in iter_email_addresses(content, limit)
             )
 
     return sorted(addresses)

@@ -306,11 +306,8 @@ def test_extract_email_addresses_from_body_empty():
     assert isinstance(addresses, list)
 
 
-def test_extract_email_addresses_bounds_candidates_and_body(monkeypatch, capsys):
+def test_extract_email_addresses_bounds_candidates_and_body(capsys):
     limit = 512
-    monkeypatch.setattr(
-        "soar_sdk.extras.email.utils.MAX_EMAIL_ADDRESS_SCAN_CHARS", limit
-    )
     prefix = (
         "Help@Example.COM. "
         '"Mail Desk"@example.org '
@@ -327,11 +324,36 @@ def test_extract_email_addresses_bounds_candidates_and_body(monkeypatch, capsys)
     )
     mail = email.message_from_string("\n" + body)
 
-    assert extract_email_addresses_from_body(mail) == [
+    assert extract_email_addresses_from_body(mail, max_address_scan_chars=limit) == [
         '"mail desk"@example.org',
         "help@example.com",
     ]
     assert "Email address scan stopped after 512 characters" in capsys.readouterr().out
+
+
+def test_extract_email_addresses_default_limit_can_be_raised():
+    body = (
+        "Contact first@example.com. "
+        + "Status. " * 131_072
+        + "Contact later@example.com."
+    )
+    mail = email.message_from_string("\n" + body)
+
+    assert extract_email_addresses_from_body(mail) == ["first@example.com"]
+    assert extract_email_addresses_from_body(
+        mail, max_address_scan_chars=len(body)
+    ) == [
+        "first@example.com",
+        "later@example.com",
+    ]
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, None, "512"])
+def test_extract_email_addresses_rejects_invalid_scan_limits(limit):
+    with pytest.raises(
+        ValueError, match="max_address_scan_chars must be a positive integer"
+    ):
+        extract_email_addresses_from_body(Message(), max_address_scan_chars=limit)
 
 
 def test_email_headers_dataclass():

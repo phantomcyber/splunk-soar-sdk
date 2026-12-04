@@ -51,6 +51,7 @@ from requests.structures import CaseInsensitiveDict
 
 from soar_sdk.abstract import SOARClient
 from soar_sdk.extras.email.utils import (
+    DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS,
     URI_REGEX,
     clean_url,
     create_dict_hash,
@@ -61,6 +62,7 @@ from soar_sdk.extras.email.utils import (
     is_sha1,
     iter_email_addresses,
     remove_child_info,
+    validate_email_address_scan_limit,
 )
 from soar_sdk.logging import getLogger
 from soar_sdk.shims import phantom
@@ -157,11 +159,15 @@ class ProcessEmailContext:
 
 
 class EmailProcessor:
-    """Email processor for parsing and extracting artifacts from RFC822 emails."""
+    """Email processor for parsing and extracting artifacts from RFC822 emails.
+
+    The optional ``max_address_scan_chars`` config key sets the positive
+    character limit for address scanning in each body, defaulting to 1,048,576.
+    """
 
     def __init__(self, context: ProcessEmailContext, config: dict[str, Any]) -> None:
         self.context = context
-        self._config = config
+        self._configure(config)
         self._email_id_contains: list[str] = []
         self._container: dict[str, Any] = {}
         self._artifacts: list[dict[str, Any]] = []
@@ -171,6 +177,12 @@ class EmailProcessor:
         self._parsed_mail: dict[str, Any] | None = None
         self._guid_to_hash: dict[str, str] = {}
         self._tmp_dirs: list[str] = []
+
+    def _configure(self, config: dict[str, Any]) -> None:
+        self._max_address_scan_chars = validate_email_address_scan_limit(
+            config.get("max_address_scan_chars", DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS)
+        )
+        self._config = config
 
     def _extract_urls_domains(
         self, file_data: str, urls: set[str], domains: set[str]
@@ -287,7 +299,12 @@ class EmailProcessor:
         self._parse_email_headers_as_inline(file_data, parsed_mail, charset, email_id)
 
         if self._config[PROC_EMAIL_JSON_EXTRACT_DOMAINS]:
-            domains.update(domain for _, domain in iter_email_addresses(file_data))
+            domains.update(
+                domain
+                for _, domain in iter_email_addresses(
+                    file_data, self._max_address_scan_chars
+                )
+            )
 
         self._extract_urls_domains(file_data, urls, domains)
 
@@ -905,8 +922,8 @@ class EmailProcessor:
         email_headers: list[dict[str, Any]] | None = None,
         attachments_data: list[dict[str, Any]] | None = None,
     ) -> tuple[int, str]:
-        """Process an email and extract artifacts."""
-        self._config = config
+        """Process an email and extract artifacts using the supplied config."""
+        self._configure(config)
 
         if email_headers:
             for curr_header in email_headers:

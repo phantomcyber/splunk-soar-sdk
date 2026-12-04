@@ -1092,10 +1092,15 @@ Test body content."""
     assert message == "Email Processed"
 
 
+@pytest.mark.parametrize(
+    "limit,includes_late_address", [(64, False), (512, True), (None, True)]
+)
 def test_process_email_keeps_indicators_after_an_invalid_url(
-    mock_context, email_config, monkeypatch
+    mock_context, email_config, limit, includes_late_address
 ):
-    monkeypatch.setattr("soar_sdk.extras.email.utils.MAX_EMAIL_ADDRESS_SCAN_CHARS", 64)
+    config = dict(email_config)
+    if limit is not None:
+        config["max_address_scan_chars"] = limit
     mock_context.soar.container.create.return_value = 123
     processor = EmailProcessor(mock_context, email_config)
     invalid_url = "https://example.org:unknown/docs"
@@ -1110,7 +1115,7 @@ def test_process_email_keeps_indicators_after_an_invalid_url(
     )
 
     status, _ = processor.process_email(
-        MagicMock(), message, "email-123", email_config, 1234567890.0
+        MagicMock(), message, "email-123", config, 1234567890.0
     )
 
     assert status == 1
@@ -1118,11 +1123,27 @@ def test_process_email_keeps_indicators_after_an_invalid_url(
     indicators = [artifact["cef"] for artifact in artifacts]
     assert {"destinationDnsDomain": "first.example"} in indicators
     assert {"destinationDnsDomain": "portal.example"} in indicators
-    assert {"destinationDnsDomain": "outside.example"} not in indicators
+    assert (
+        {"destinationDnsDomain": "outside.example"} in indicators
+    ) == includes_late_address
     assert {"sourceAddress": ip_address} in indicators
     assert {"fileHash": file_hash} in indicators
     assert {"requestURL": valid_url} in indicators
     assert {"requestURL": invalid_url} not in indicators
+
+
+def test_process_email_rejects_invalid_scan_limit_before_ingestion(
+    mock_context, email_config
+):
+    processor = EmailProcessor(mock_context, email_config)
+    config = {**email_config, "max_address_scan_chars": 0}
+
+    with pytest.raises(
+        ValueError, match="max_address_scan_chars must be a positive integer"
+    ):
+        processor.process_email(MagicMock(), "", "email-123", config, 1234567890.0)
+
+    mock_context.soar.container.create.assert_not_called()
 
 
 def test_process_email_with_container_id(

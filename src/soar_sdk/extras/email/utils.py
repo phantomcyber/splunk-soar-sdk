@@ -45,7 +45,7 @@ MAGIC_FORMATS = [
 ]
 
 URI_REGEX = r"(?i:https?://)[^\s<>\"']+"
-MAX_EMAIL_ADDRESS_SCAN_CHARS = 1024 * 1024
+DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS = 1024 * 1024
 _EMAIL_ADDRESS_PATTERN = re.compile(
     r'(?P<local>"(?:[^"\\\r\n]|\\[^\r\n]){0,62}"|(?<![\w.%+@-])[A-Z0-9._%+-]{1,64})'
     r"@(?P<domain>[A-Z0-9.-]{1,255})(?![A-Z0-9.-])",
@@ -53,14 +53,20 @@ _EMAIL_ADDRESS_PATTERN = re.compile(
 )
 
 
-def iter_email_addresses(content: str) -> Iterator[tuple[str, str]]:
+def validate_email_address_scan_limit(limit: object) -> int:
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("max_address_scan_chars must be a positive integer")
+    return limit
+
+
+def iter_email_addresses(content: str, limit: int) -> Iterator[tuple[str, str]]:
     """Yield local parts and domains from the bounded body prefix."""
-    limit = MAX_EMAIL_ADDRESS_SCAN_CHARS
     if len(content) > limit:
         logger.warning("Email address scan stopped after %d characters", limit)
 
     # Look one character past the limit so a cut-off address cannot be reported.
-    for match in _EMAIL_ADDRESS_PATTERN.finditer(content, 0, limit + 1):
+    end = min(len(content), limit + 1)
+    for match in _EMAIL_ADDRESS_PATTERN.finditer(content, 0, end):
         if match.end() > limit:
             break
         domain = match["domain"].rstrip(".")
