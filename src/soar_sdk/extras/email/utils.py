@@ -1,6 +1,8 @@
 __lazy_modules__ = {
     "bs4",
+    "collections.abc",
     "email.header",
+    "email.message",
     "hashlib",
     "ipaddress",
     "json",
@@ -14,9 +16,11 @@ import hashlib
 import ipaddress
 import json
 import re
+from collections.abc import Iterable
 from email.header import decode_header, make_header
+from email.message import Message
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, TypeVar
 
 from bs4 import UnicodeDammit  # type: ignore[attr-defined]
 
@@ -43,6 +47,37 @@ MAGIC_FORMATS = [
 ]
 
 URI_REGEX = r"(?i:https?://)[^\s<>\"']+"
+
+
+class EmailHeaderItem(TypedDict):
+    """One header occurrence with its original name and value."""
+
+    name: str
+    value: str
+
+
+_HeaderValue = TypeVar("_HeaderValue")
+
+
+def email_header_items(mail: Message) -> list[EmailHeaderItem]:
+    """Return individual header occurrences in message order."""
+    return [{"name": name, "value": str(value)} for name, value in mail.items()]
+
+
+def group_email_headers(
+    items: Iterable[tuple[str, _HeaderValue]],
+) -> dict[str, _HeaderValue | list[_HeaderValue]]:
+    """Group headers case-insensitively while preserving each value's order."""
+    names: dict[str, str] = {}
+    values: dict[str, list[_HeaderValue]] = {}
+    for name, value in items:
+        key = name.lower()
+        names.setdefault(key, name)
+        values.setdefault(key, []).append(value)
+    return {
+        names[key]: group[0] if len(group) == 1 else group
+        for key, group in values.items()
+    }
 
 
 def get_file_contains(file_path: str) -> list[str]:
