@@ -1,5 +1,4 @@
 __lazy_modules__ = {
-    "base64",
     "bs4",
     "contextlib",
     "copy",
@@ -9,7 +8,6 @@ __lazy_modules__ = {
     "email.message",
     "hashlib",
     "html",
-    "json",
     "mimetypes",
     "pathlib",
     "pydantic",
@@ -27,11 +25,9 @@ __lazy_modules__ = {
     "typing",
 }
 
-import base64
 import contextlib
 import email
 import hashlib
-import json
 import mimetypes
 import re
 import shutil
@@ -45,7 +41,7 @@ from html import unescape
 from pathlib import Path
 from typing import Any, TypedDict
 
-from bs4 import BeautifulSoup, UnicodeDammit  # type: ignore[attr-defined]
+from bs4 import BeautifulSoup
 from pydantic import HttpUrl, ValidationError
 from requests.structures import CaseInsensitiveDict
 
@@ -54,12 +50,15 @@ from soar_sdk.extras.email.utils import (
     URI_REGEX,
     clean_url,
     create_dict_hash,
+    decode_mime_text,
     decode_uni_string,
     get_file_contains,
     get_string,
+    is_email_body,
     is_ip,
     is_sha1,
-    remove_child_info,
+    sanitize_attachment_name,
+    without_format_controls,
 )
 from soar_sdk.logging import getLogger
 from soar_sdk.shims import phantom
@@ -269,22 +268,14 @@ class EmailProcessor:
         urls = parsed_mail[PROC_EMAIL_JSON_URLS]
         domains = parsed_mail[PROC_EMAIL_JSON_DOMAINS]
 
-        file_data_raw: str | bytes | None = None
-        try:
-            with open(local_file_path) as f:
-                file_data_raw = f.read()
-        except Exception:
-            with open(local_file_path, "rb") as f:
-                file_data_raw = f.read()
-
-        if (file_data_raw is None) or (len(file_data_raw) == 0):
+        with open(local_file_path, "rb") as f:
+            file_data_raw = f.read()
+        if not file_data_raw:
             return APP_ERROR
 
-        file_data: str = (
-            UnicodeDammit(file_data_raw).unicode_markup.encode("utf-8").decode("utf-8")
-        )
+        file_data = decode_mime_text(file_data_raw, charset)
 
-        self._parse_email_headers_as_inline(file_data, parsed_mail, charset, email_id)
+        self._parse_email_headers_as_inline(file_data, parsed_mail, "utf-8", email_id)
 
         if self._config[PROC_EMAIL_JSON_EXTRACT_DOMAINS]:
             emails = []
@@ -406,29 +397,18 @@ class EmailProcessor:
             return def_cont_name
 
         try:
-            return str(make_header(decode_header(subject)))
+            name = str(make_header(decode_header(subject)))
         except Exception:
-            return decode_uni_string(subject, def_cont_name)
+            name = decode_uni_string(subject, def_cont_name)
+        return without_format_controls(name) or def_cont_name
 
     def _handle_if_body(
         self,
-        content_disp: str | None,
-        content_id: str | None,
-        content_type: str | None,
         part: Message,
         bodies: list[EmailBodyDict],
         file_path: str,
     ) -> tuple[int, bool]:
-        process_as_body = False
-
-        if content_disp is None or (
-            content_disp.lower().strip() == "inline"
-            and content_type
-            and (("text/html" in content_type) or ("text/plain" in content_type))
-        ):
-            process_as_body = True
-
-        if not process_as_body:
+        if not is_email_body(part):
             return APP_SUCCESS, True
 
         part_payload = part.get_payload(decode=True)
@@ -485,26 +465,6 @@ class EmailProcessor:
         try:
             with open(file_path, "wb") as f:
                 f.write(part_payload)  # type: ignore[arg-type]
-        except OSError as e:
-            try:
-                if "File name too long" in str(e):
-                    new_file_name = "ph_long_file_name_temp"
-                    file_path = "{}{}".format(
-                        remove_child_info(file_path).rstrip(
-                            file_name.replace("<", "").replace(">", "").replace(" ", "")
-                        ),
-                        new_file_name,
-                    )
-                    logger.debug(f"Original filename: {file_name}")
-                    logger.debug(f"Modified filename: {new_file_name}")
-                    with open(file_path, "wb") as long_file:
-                        long_file.write(part_payload)  # type: ignore[arg-type]
-                else:
-                    logger.debug(f"Error occurred while adding file to Vault: {e}")
-                    return APP_ERROR
-            except Exception as e:
-                logger.debug(f"Error occurred while adding file to Vault: {e}")
-                return APP_ERROR
         except Exception as e:
             logger.debug(f"Error occurred while adding file to Vault: {e}")
             return APP_ERROR
@@ -528,50 +488,21 @@ class EmailProcessor:
         parsed_mail: dict[str, Any],
     ) -> int:
         bodies: list[EmailBodyDict] = parsed_mail[PROC_EMAIL_JSON_BODIES]
-
-        file_name = part.get_filename()
-        content_disp = part.get("Content-Disposition")
-        content_type = part.get("Content-Type")
-        content_id = part.get("Content-ID")
-
-        if file_name is None:
-            name = f"part_{part_index}"
-            extension = f".{part_index}"
-
-            if content_type is not None:
-                ext_guess = mimetypes.guess_extension(re.sub(";.*", "", content_type))
-                if ext_guess:
-                    extension = ext_guess
-
-            if content_id is not None:
-                name = content_id
-
-            file_name = f"{name}{extension}"
-        else:
-            file_name = decode_uni_string(file_name, file_name)
-
-        file_path = "{}/{}_{}".format(
-            tmp_dir,
-            part_index,
-            file_name.translate(file_name.maketrans("", "", "".join(["<", ">", " "]))),
-        )
-
-        logger.debug(f"file_path: {file_path}")
-
-        _status, process_further = self._handle_if_body(
-            content_disp, content_id, content_type, part, bodies, file_path
-        )
-
-        if not process_further:
+        file_path = str(Path(tmp_dir) / f"part_{part_index}")
+        _status, process_further = self._handle_if_body(part, bodies, file_path)
+        content_type = part.get_content_type()
+        if not process_further or content_type == PROC_EMAIL_CONTENT_TYPE_MESSAGE:
             return APP_SUCCESS
 
-        if (content_type is not None) and (
-            content_type.find(PROC_EMAIL_CONTENT_TYPE_MESSAGE) != -1
-        ):
-            return APP_SUCCESS
-
+        extension = mimetypes.guess_extension(content_type) or f".{part_index}"
+        fallback_name = f"part_{part_index}{extension}"
+        supplied_name = part.get_filename()
+        if not supplied_name and (content_id := part.get("Content-ID")):
+            supplied_name = f"{content_id.strip('<>')}{extension}"
+        if supplied_name:
+            supplied_name = decode_uni_string(supplied_name, supplied_name)
+        file_name = sanitize_attachment_name(supplied_name or "", fallback_name)
         self._handle_attachment(part, file_name, file_path)
-
         return APP_SUCCESS
 
     def _update_headers(self, headers: CaseInsensitiveDict) -> int:
@@ -696,49 +627,20 @@ class EmailProcessor:
             i = 1
             while len(queue) > 0:
                 cur_part = queue.pop(0)
-                payload = cur_part.get_payload()
-                if isinstance(payload, list):
-                    queue.extend(payload)  # type: ignore[arg-type]
-                else:
-                    encoding = cur_part["Content-Transfer-Encoding"]
-                    if encoding:
-                        if "base64" in encoding.lower():
-                            payload = base64.b64decode(
-                                "".join(str(payload).splitlines())
-                            )
-                        elif encoding != "8bit":
-                            payload = cur_part.get_payload(decode=True)
-                            payload = (
-                                UnicodeDammit(payload)
-                                .unicode_markup.encode("utf-8")
-                                .decode("utf-8")
-                            )
-                    try:
-                        json.dumps({"body": payload})
-                    except (TypeError, UnicodeDecodeError):
-                        try:
-                            payload = payload.decode("UTF-8")  # type: ignore[union-attr]
-                        except (UnicodeDecodeError, AttributeError):
-                            logger.debug(
-                                "Email body caused unicode exception. Encoding as base64."
-                            )
-                            if isinstance(payload, bytes):
-                                payload = base64.b64encode(payload).decode("UTF-8")
-                            else:
-                                payload = base64.b64encode(
-                                    str(payload).encode("UTF-8")
-                                ).decode("UTF-8")
-                            cef_artifact["body_base64encoded"] = True
+                if cur_part.is_multipart():
+                    queue.extend(cur_part.get_payload())  # type: ignore[arg-type]
+                    continue
+                if not is_email_body(cur_part):
+                    continue
 
-                    cef_artifact.update({f"bodyPart{i}": payload if payload else None})
-                    cef_artifact.update(
-                        {
-                            f"bodyPart{i}ContentType": cur_part["Content-Type"]
-                            if cur_part["Content-Type"]
-                            else None
-                        }
-                    )
-                    i += 1
+                payload = cur_part.get_payload(decode=True)
+                cef_artifact[f"bodyPart{i}"] = (
+                    decode_mime_text(payload, cur_part.get_content_charset())
+                    if isinstance(payload, bytes) and payload
+                    else None
+                )
+                cef_artifact[f"bodyPart{i}ContentType"] = cur_part.get("Content-Type")
+                i += 1
 
         if add_email_id:
             cef_artifact["emailId"] = add_email_id
@@ -781,39 +683,18 @@ class EmailProcessor:
         self._parsed_mail[PROC_EMAIL_JSON_START_TIME] = start_time_epoch
         self._parsed_mail[PROC_EMAIL_JSON_EMAIL_HEADERS] = []
 
-        if mail.is_multipart():
-            for i, part in enumerate(mail.walk()):
-                add_email_id = None
-                if i == 0:
-                    add_email_id = email_id
+        for i, part in enumerate(mail.walk()):
+            self._parse_email_headers(
+                self._parsed_mail, part, add_email_id=email_id if i == 0 else None
+            )
 
-                self._parse_email_headers(
-                    self._parsed_mail, part, add_email_id=add_email_id
-                )
-
-                if part.is_multipart():
-                    continue
-                try:
-                    ret_val = self._handle_part(
-                        part, i, tmp_dir, extract_attach, self._parsed_mail
-                    )
-                except Exception as e:
-                    logger.debug(f"ErrorExp in _handle_part # {i}: {e}")
-                    continue
-
-                if ret_val == APP_ERROR:
-                    continue
-
-        else:
-            self._parse_email_headers(self._parsed_mail, mail, add_email_id=email_id)
-            file_path = f"{tmp_dir}/part_1.text"
-            payload = mail.get_payload(decode=True)
-            if payload:
-                with open(file_path, "wb") as f:
-                    f.write(payload)  # type: ignore[arg-type]
-                bodies.append(
-                    {"file_path": file_path, "charset": mail.get_content_charset()}
-                )
+            if part.is_multipart():
+                continue
+            try:
+                self._handle_part(part, i, tmp_dir, extract_attach, self._parsed_mail)
+            except Exception as e:
+                logger.debug(f"ErrorExp in _handle_part # {i}: {e}")
+                continue
 
         container_name = self._get_container_name(self._parsed_mail, email_id)
 
@@ -1064,13 +945,14 @@ class EmailProcessor:
                 container = None
 
             artifacts = result.get("artifacts", [])
+            files = result.get("files", [])
             for _j, artifact in enumerate(artifacts):
                 if not artifact:
                     continue
 
                 self._set_sdi(artifact)
 
-            if not artifacts:
+            if not artifacts and not files:
                 continue
 
             len_artifacts = len(artifacts)
@@ -1093,7 +975,7 @@ class EmailProcessor:
                     del cef_artifact["emailGuid"]
 
             save_status = self._handle_save_ingested(
-                artifacts, container, container_id, result.get("files", [])
+                artifacts, container, container_id, files
             )
             if save_status == APP_ERROR:
                 parse_status = APP_ERROR
@@ -1145,26 +1027,22 @@ class EmailProcessor:
 
         local_file_path = curr_file["file_path"]
 
-        contains = get_file_contains(local_file_path)
-
-        vault_attach_dict: dict[str, Any] = {}
-
         if not file_name:
             file_name = Path(local_file_path).name
 
-        logger.debug(f"Vault file name: {file_name}")
-
-        vault_attach_dict[phantom.APP_JSON_ACTION_NAME] = self.context.action_name  # type: ignore[attr-defined]
-        vault_attach_dict[phantom.APP_JSON_APP_RUN_ID] = self.context.app_run_id  # type: ignore[attr-defined]
-
-        file_name = decode_uni_string(file_name, file_name)
+        file_name = sanitize_attachment_name(file_name, "unnamed_attachment")
+        contains = get_file_contains(local_file_path, file_name=file_name)
+        vault_metadata: dict[str, Any] = {
+            "action": self.context.action_name,
+            "app_run_id": self.context.app_run_id,
+        }
 
         try:
             vault_id = self.context.vault.add_attachment(
                 container_id=container_id,
                 file_location=local_file_path,
                 file_name=file_name,
-                metadata=vault_attach_dict,
+                metadata=vault_metadata,
             )
         except Exception as e:
             logger.debug(f"Error adding file to vault: {e}")
