@@ -161,8 +161,10 @@ class ProcessEmailContext:
 class EmailProcessor:
     """Email processor for parsing and extracting artifacts from RFC822 emails.
 
-    The optional ``max_address_scan_chars`` config key sets the positive
-    character limit for address scanning in each body, defaulting to 1,048,576.
+    Set ``max_address_scan_chars`` in the configuration passed to
+    ``process_email`` to change the address scan limit for each body. It
+    accepts a positive integer and defaults to 1,048,576 characters.
+    URL, IP, and hash extraction continue across the full body.
     """
 
     def __init__(self, context: ProcessEmailContext, config: dict[str, Any]) -> None:

@@ -465,7 +465,8 @@ def extract_email_addresses_from_body(
 ) -> list[str]:
     """Extract email addresses within a positive character limit per body.
 
-    The default is 1,048,576 characters for each plain-text or HTML body.
+    Set ``max_address_scan_chars`` to a positive integer to override the
+    default of 1,048,576 characters for each plain-text or HTML body.
     """
     limit = validate_email_address_scan_limit(max_address_scan_chars)
     addresses: set[str] = set()

@@ -54,6 +54,7 @@ _EMAIL_ADDRESS_PATTERN = re.compile(
 
 
 def validate_email_address_scan_limit(limit: object) -> int:
+    """Return a positive integer scan limit or raise ValueError."""
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError("max_address_scan_chars must be a positive integer")
     return limit
