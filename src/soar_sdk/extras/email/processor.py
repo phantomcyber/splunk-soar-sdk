@@ -55,8 +55,10 @@ from soar_sdk.extras.email.utils import (
     clean_url,
     create_dict_hash,
     decode_uni_string,
+    email_header_items,
     get_file_contains,
     get_string,
+    group_email_headers,
     is_ip,
     is_sha1,
     remove_child_info,
@@ -75,6 +77,13 @@ def validate_url(value: str) -> None:
         HttpUrl(value)
     except ValidationError as e:
         raise ValueError(f"Invalid URL: {e}") from e
+
+
+def _first_header(headers: CaseInsensitiveDict, name: str) -> str | None:
+    value = headers.get(name)
+    if isinstance(value, list):
+        value = next(iter(value), None)
+    return str(value) if value is not None else None
 
 
 _container_common = {"run_automation": False}
@@ -342,7 +351,24 @@ class EmailProcessor:
             r"(?im)^.*forwarded message.*\r?\n", "", file_data.strip(), count=1
         )
         mail = email.message_from_string(email_text)
-        self._parse_email_headers(parsed_mail, mail, charset, add_email_id=email_id)
+        headers = self._get_email_headers_from_part(mail, charset)
+        if any(_first_header(headers, name) for name in ("From", "To", "Message-ID")):
+            cef_types = (
+                {"emailId": self._email_id_contains} if self._email_id_contains else {}
+            )
+            parsed_mail[PROC_EMAIL_JSON_EMAIL_HEADERS].append(
+                {
+                    **_artifact_common,
+                    "name": "Inline Email Artifact",
+                    "cef": {
+                        "headerSource": "message_body",
+                        "emailId": email_id,
+                        "bodyEmailHeaders": dict(headers),
+                        "bodyEmailHeaderItems": email_header_items(mail),
+                    },
+                    "cef_types": cef_types,
+                }
+            )
         return APP_SUCCESS
 
     def _add_email_header_artifacts(
@@ -581,21 +607,25 @@ class EmailProcessor:
         if not headers:
             return APP_SUCCESS
 
-        headers_ci = CaseInsensitiveDict(headers)
+        message_id = _first_header(headers, "Message-ID")
+        if message_id is None:
+            return APP_SUCCESS
 
         for curr_header_lower in self._external_headers:
-            if (
-                headers_ci.get("message-id", "default_value1").strip()
-                == curr_header_lower.get("message-id", "default_value2").strip()
-            ):
-                headers.update(curr_header_lower)
+            external_id = _first_header(curr_header_lower, "Message-ID")
+            if external_id is not None and message_id.strip() == external_id.strip():
+                for name, value in curr_header_lower.items():
+                    if not isinstance(headers.get(name), list):
+                        headers[name] = value
 
         return APP_SUCCESS
 
     def _get_email_headers_from_part(
         self, part: Message, charset: str | None = None
     ) -> CaseInsensitiveDict:
-        email_headers = list(part.items())
+        email_headers = [
+            (item["name"], item["value"]) for item in email_header_items(part)
+        ]
 
         if not email_headers:
             return CaseInsensitiveDict()
@@ -603,48 +633,37 @@ class EmailProcessor:
         if charset is None:
             charset = part.get_content_charset() or "utf-8"
 
-        headers: CaseInsensitiveDict = CaseInsensitiveDict()
         try:
-            for header_item in email_headers:
-                headers.update({header_item[0]: get_string(header_item[1], charset)})
+            decoded = [
+                (name, get_string(value, charset)) for name, value in email_headers
+            ]
         except Exception as e:
             logger.debug(
                 f"Error converting header with charset {charset}: {e}. Using raw values."
             )
-            for header_item in email_headers:
-                headers.update({header_item[0]: header_item[1]})
+            decoded = email_headers
+        headers: CaseInsensitiveDict = CaseInsensitiveDict(group_email_headers(decoded))
 
-        try:
-            received_headers = [
-                get_string(x[1], charset)
-                for x in email_headers
-                if x[0].lower() == "received"
-            ]
-        except Exception as e:
-            logger.debug(f"Error converting received headers: {e}")
-            received_headers = [
-                x[1] for x in email_headers if x[0].lower() == "received"
-            ]
+        received = headers.get("Received")
+        if received is not None:
+            headers["Received"] = received if isinstance(received, list) else [received]
 
-        if received_headers:
-            headers["Received"] = received_headers
-
-        subject = headers.get("Subject")
+        subject = _first_header(headers, "Subject")
         if subject:
             try:
                 headers["decodedSubject"] = str(make_header(decode_header(subject)))
             except Exception:
                 headers["decodedSubject"] = decode_uni_string(subject, subject)
 
-        to_data = headers.get("To")
+        to_data = _first_header(headers, "To")
         if to_data:
             headers["decodedTo"] = decode_uni_string(to_data, to_data)
 
-        from_data = headers.get("From")
+        from_data = _first_header(headers, "From")
         if from_data:
             headers["decodedFrom"] = decode_uni_string(from_data, from_data)
 
-        cc_data = headers.get("CC")
+        cc_data = _first_header(headers, "CC")
         if cc_data:
             headers["decodedCC"] = decode_uni_string(cc_data, cc_data)
 
@@ -656,6 +675,8 @@ class EmailProcessor:
         part: Message,
         charset: str | None = None,
         add_email_id: str | None = None,
+        *,
+        header_source: str = "transport",
     ) -> int:
         email_header_artifacts = parsed_mail[PROC_EMAIL_JSON_EMAIL_HEADERS]
 
@@ -667,20 +688,22 @@ class EmailProcessor:
         cef_artifact: dict[str, Any] = {}
         cef_types: dict[str, list[str]] = {}
 
-        if headers.get("From"):
-            cef_artifact.update({"fromEmail": headers["From"]})
+        if sender := _first_header(headers, "From"):
+            cef_artifact["fromEmail"] = sender
 
-        if headers.get("To"):
-            cef_artifact.update({"toEmail": headers["To"]})
+        if recipient := _first_header(headers, "To"):
+            cef_artifact["toEmail"] = recipient
 
-        message_id = headers.get("message-id")
+        message_id = _first_header(headers, "Message-ID")
         if (not cef_artifact) and (message_id is None):
             return 0
 
         cef_types.update({"fromEmail": ["email"], "toEmail": ["email"]})
 
         self._update_headers(headers)
+        cef_artifact["headerSource"] = header_source
         cef_artifact["emailHeaders"] = dict(headers)
+        cef_artifact["emailHeaderItems"] = email_header_items(part)
 
         body = None
 
@@ -688,8 +711,8 @@ class EmailProcessor:
             if curr_key.lower().startswith("body"):
                 body = cef_artifact["emailHeaders"].pop(curr_key)
             elif curr_key in ("parentInternetMessageId", "parentGuid", "emailGuid"):
-                curr_value = cef_artifact["emailHeaders"].pop(curr_key)
-                cef_artifact.update({curr_key: curr_value})
+                cef_artifact["emailHeaders"].pop(curr_key)
+                cef_artifact[curr_key] = _first_header(headers, curr_key)
 
         if self._config.get(PROC_EMAIL_JSON_EXTRACT_BODY, False) and not body:
             queue: list[Message] = [part]
@@ -788,7 +811,10 @@ class EmailProcessor:
                     add_email_id = email_id
 
                 self._parse_email_headers(
-                    self._parsed_mail, part, add_email_id=add_email_id
+                    self._parsed_mail,
+                    part,
+                    add_email_id=add_email_id,
+                    header_source="transport" if i == 0 else "mime_part",
                 )
 
                 if part.is_multipart():
