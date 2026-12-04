@@ -1,0 +1,1 @@
+* Fix: Run email ingestion automation once after all artifacts and attachments are saved. Set ``run_automation`` to ``False`` in the email processor configuration to suppress it.

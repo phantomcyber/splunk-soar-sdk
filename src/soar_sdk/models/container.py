@@ -5,7 +5,14 @@ __lazy_modules__ = {
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class OnPollArtifactPolicy(BaseModel):
+    """Save a complete set of yielded artifacts before starting automation."""
+
+    expected_count: int = Field(ge=0)
+    run_automation: bool = True
 
 
 class Container(BaseModel):
@@ -45,6 +52,9 @@ class Container(BaseModel):
     authorized_users: list[int] | None = None
     artifact_count: int | None = None
     container_id: str | None = None
+    on_poll_artifact_policy: OnPollArtifactPolicy | None = Field(
+        default=None, exclude=True
+    )
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the container to a dictionary (needed for save_container)."""
