@@ -35,7 +35,7 @@ const data = {{ json_data|to_json }};
 <!-- More filters available... -->
 ```
 
-**Important:** `to_json` returns script-context-safe JSON and should not be combined with `|safe`. Normal text and variables are automatically escaped.
+**Important:** `to_json` returns script-context-safe JSON and should not be combined with `|safe`.
 
 ## Widget Templates
 
@@ -120,9 +120,10 @@ Widgets automatically conform to Splunk SOAR's light and dark themes. Background
 ```
 
 ### Auto-escaping and Security
-Templates automatically escape HTML to prevent XSS attacks. The SDK enables:
-- `autoescape=True` for all HTML templates
-- `trim_blocks=True` and `lstrip_blocks=True` for cleaner output
 
-**Use `|safe` for:**
-- Pre-sanitized HTML: like `{{ content|bleach|safe }}`
+The SDK HTML-escapes template variables in every widget template and include,
+regardless of the filename extension.
+
+Write markup directly in the template when possible. To render HTML supplied
+through a variable, use `{{ content|safe }}` only for trusted or previously
+sanitized markup.
