@@ -1092,6 +1092,39 @@ Test body content."""
     assert message == "Email Processed"
 
 
+def test_process_email_keeps_indicators_after_an_invalid_url(
+    mock_context, email_config, monkeypatch
+):
+    monkeypatch.setattr("soar_sdk.extras.email.utils.MAX_EMAIL_ADDRESS_SCAN_CHARS", 64)
+    mock_context.soar.container.create.return_value = 123
+    processor = EmailProcessor(mock_context, email_config)
+    invalid_url = "https://example.org:unknown/docs"
+    valid_url = "https://reader@portal.example:8443/docs"
+    ip_address = "192.0.2.10"
+    file_hash = "d41d8cd98f00b204e9800998ecf8427e"
+    message = (
+        "From: sender@example.com\nSubject: Example\nContent-Type: text/plain\n\n"
+        "Contact help@first.example for further information about this notice.\n"
+        f"{invalid_url}\n{valid_url}\n{ip_address}\n{file_hash}\n"
+        "Contact help@outside.example for other topics.\n"
+    )
+
+    status, _ = processor.process_email(
+        MagicMock(), message, "email-123", email_config, 1234567890.0
+    )
+
+    assert status == 1
+    artifacts = mock_context.soar.container.create.call_args.args[0]["artifacts"]
+    indicators = [artifact["cef"] for artifact in artifacts]
+    assert {"destinationDnsDomain": "first.example"} in indicators
+    assert {"destinationDnsDomain": "portal.example"} in indicators
+    assert {"destinationDnsDomain": "outside.example"} not in indicators
+    assert {"sourceAddress": ip_address} in indicators
+    assert {"fileHash": file_hash} in indicators
+    assert {"requestURL": valid_url} in indicators
+    assert {"requestURL": invalid_url} not in indicators
+
+
 def test_process_email_with_container_id(
     mock_context: ProcessEmailContext, email_config: dict[str, bool]
 ) -> None:

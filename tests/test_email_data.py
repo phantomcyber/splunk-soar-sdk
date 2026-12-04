@@ -265,15 +265,15 @@ def test_extract_domains_from_urls():
     urls = [
         "https://example.com/page",
         "https://sub.example.org/path",
-        "https://192.168.1.1/api",
-        "https://test.com:8080/resource",
+        "https://192.168.1.1:8080/api",
+        "https://[2001:db8::1]:8080/api",
+        "https://reader@test.com:8080/resource",
     ]
-    domains = extract_domains_from_urls(urls)
-
-    assert "example.com" in domains
-    assert "sub.example.org" in domains
-    assert "test.com" in domains
-    assert "192.168.1.1" not in domains
+    assert extract_domains_from_urls(urls) == [
+        "example.com",
+        "sub.example.org",
+        "test.com",
+    ]
 
 
 def test_extract_domains_from_urls_empty():
@@ -304,6 +304,34 @@ def test_extract_email_addresses_from_body_empty():
     addresses = extract_email_addresses_from_body(mail)
 
     assert isinstance(addresses, list)
+
+
+def test_extract_email_addresses_bounds_candidates_and_body(monkeypatch, capsys):
+    limit = 512
+    monkeypatch.setattr(
+        "soar_sdk.extras.email.utils.MAX_EMAIL_ADDRESS_SCAN_CHARS", limit
+    )
+    prefix = (
+        "Help@Example.COM. "
+        '"Mail Desk"@example.org '
+        f"{'n' * 65}@overlong.example "
+        f"local@{'d' * 256}.invalid "
+        "local@incomplete "
+    )
+    crossing_address = "cut@sample.example"
+    body = (
+        prefix
+        + " " * (limit - len(prefix) - len("cut@sample.ex"))
+        + crossing_address
+        + " later@outside.example"
+    )
+    mail = email.message_from_string("\n" + body)
+
+    assert extract_email_addresses_from_body(mail) == [
+        '"mail desk"@example.org',
+        "help@example.com",
+    ]
+    assert "Email address scan stopped after 512 characters" in capsys.readouterr().out
 
 
 def test_email_headers_dataclass():
@@ -472,12 +500,12 @@ def test_extract_domains_invalid_url():
     urls = [
         "https://valid.example.com",
         "not-a-valid-url",
+        "https://broken.example.com:unknown",
         "https://another.example.com",
     ]
     domains = extract_domains_from_urls(urls)
 
-    assert "valid.example.com" in domains
-    assert "another.example.com" in domains
+    assert domains == ["another.example.com", "valid.example.com"]
 
 
 def test_decode_header_value_exception():
@@ -562,7 +590,7 @@ Content-Type: text/html
 def test_extract_domains_exception():
     """Test domain extraction handles urlparse exception."""
     with patch(
-        "soar_sdk.extras.email.email_data.urlparse", side_effect=Exception("fail")
+        "soar_sdk.extras.email.email_data.urlparse", side_effect=ValueError("fail")
     ):
         domains = extract_domains_from_urls(["https://example.com"])
         assert domains == []

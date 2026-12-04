@@ -59,6 +59,7 @@ from soar_sdk.extras.email.utils import (
     get_string,
     is_ip,
     is_sha1,
+    iter_email_addresses,
     remove_child_info,
 )
 from soar_sdk.logging import getLogger
@@ -69,12 +70,16 @@ from soar_sdk.shims.phantom.vault import VaultBase
 logger = getLogger()
 
 
-def validate_url(value: str) -> None:
-    """Validate a URL using pydantic."""
+def _parse_url(value: str) -> HttpUrl:
     try:
-        HttpUrl(value)
+        return HttpUrl(value)
     except ValidationError as e:
         raise ValueError(f"Invalid URL: {e}") from e
+
+
+def validate_url(value: str) -> None:
+    """Validate an HTTP or HTTPS URL."""
+    _parse_url(value)
 
 
 _container_common = {"run_automation": False}
@@ -105,8 +110,6 @@ PROC_EMAIL_JSON_MSG_ID = "message_id"
 PROC_EMAIL_JSON_EMAIL_HEADERS = "email_headers"
 PROC_EMAIL_CONTENT_TYPE_MESSAGE = "message/rfc822"
 
-EMAIL_REGEX = r"\b[A-Z0-9._%+-]+@+[A-Z0-9.-]+\.[A-Z]{2,}\b"
-EMAIL_REGEX2 = r'".*"@[A-Z0-9.-]+\.[A-Z]{2,}\b'
 HASH_REGEX = r"\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{40}\b|\b[0-9a-fA-F]{64}\b"
 IP_REGEX = r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"
 IPV6_REGEX = r"\s*((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|"
@@ -211,32 +214,29 @@ class EmailProcessor:
         regex_uris = re.findall(URI_REGEX, file_data)
         uris.extend(clean_url(x) for x in regex_uris)
 
-        validated_urls = []
+        extract_urls = self._config[PROC_EMAIL_JSON_EXTRACT_URLS]
+        extract_domains = self._config[PROC_EMAIL_JSON_EXTRACT_DOMAINS]
         for url in uris:
             try:
-                validate_url(url)
-                validated_urls.append(url)
-            except Exception as e:
-                logger.debug(f"URL validation failed for {url}: {e}")
+                parsed = _parse_url(url)
+                domain = parsed.unicode_host() if extract_domains else None
+            except ValueError:
+                logger.debug("Skipping invalid URL during indicator extraction")
+                continue
 
-        if self._config[PROC_EMAIL_JSON_EXTRACT_URLS]:
-            urls |= set(validated_urls)
+            if extract_urls:
+                urls.add(url)
+            if domain and not is_ip(domain.strip("[]")):
+                domains.add(domain)
 
-        if self._config[PROC_EMAIL_JSON_EXTRACT_DOMAINS]:
-            for uri in validated_urls:
-                domain = phantom.get_host_from_url(uri)  # type: ignore[attr-defined]
-                if domain and (not is_ip(domain)):
+        if extract_domains:
+            mailtos = (
+                link["href"] for link in links if link["href"].startswith("mailto:")
+            )
+            for curr_email in mailtos:
+                _, _, domain = curr_email.partition("?")[0].rpartition("@")
+                if domain and not is_ip(domain.strip("[]")):
                     domains.add(domain)
-            if links:
-                mailtos = [
-                    x["href"] for x in links if (x["href"].startswith("mailto:"))
-                ]
-                for curr_email in mailtos:
-                    domain = curr_email[curr_email.find("@") + 1 :]
-                    if domain and (not is_ip(domain)):
-                        if "?" in domain:
-                            domain = domain[: domain.find("?")]
-                        domains.add(domain)
 
     def _get_ips(self, file_data: str, ips: set[str]) -> None:
         for match in re.finditer(IP_REGEX, file_data):
@@ -287,13 +287,7 @@ class EmailProcessor:
         self._parse_email_headers_as_inline(file_data, parsed_mail, charset, email_id)
 
         if self._config[PROC_EMAIL_JSON_EXTRACT_DOMAINS]:
-            emails = []
-            emails.extend(re.findall(EMAIL_REGEX, file_data, re.IGNORECASE))
-            emails.extend(re.findall(EMAIL_REGEX2, file_data, re.IGNORECASE))
-
-            for curr_email in emails:
-                domain = curr_email[curr_email.rfind("@") + 1 :]
-                domains.add(domain)
+            domains.update(domain for _, domain in iter_email_addresses(file_data))
 
         self._extract_urls_domains(file_data, urls, domains)
 
