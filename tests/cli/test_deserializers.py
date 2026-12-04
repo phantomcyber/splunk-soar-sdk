@@ -137,8 +137,10 @@ def test_action_lock_deserializer_ignores_lock():
 @pytest.mark.parametrize(
     "python_version_input,expected",
     [
-        ("3.13,3.15", f"{PythonVersion.PY_3_13},{PythonVersion.PY_3_15}"),
+        ("3.13, ,3.15", f"{PythonVersion.PY_3_13},{PythonVersion.PY_3_15}"),
         (["3.13", "3.15"], f"{PythonVersion.PY_3_13},{PythonVersion.PY_3_15}"),
+        (["3.9", "3.13"], "3.13"),
+        ("3.8", PythonVersion.all_csv()),
         (None, PythonVersion.all_csv()),  # Should use default when None
     ],
 )
@@ -168,13 +170,24 @@ def test_from_app_json_python_version_missing(basic_app_data, create_app_json):
 
 
 def test_from_app_json_invalid_python_version(basic_app_data, create_app_json):
-    """Test handling of invalid python version."""
+    """Test that invalid python_version field types are rejected."""
     app_data = basic_app_data.copy()
-    app_data["python_version"] = "3.8"  # Unsupported version
+    app_data["python_version"] = 313
 
     app_json_path = create_app_json(app_data)
 
-    with pytest.raises(ValueError, match="Unsupported Python version"):
+    with pytest.raises(ValueError, match="Invalid python_version type"):
+        AppMetaDeserializer.from_app_json(app_json_path)
+
+
+@pytest.mark.parametrize("configuration", [[], {"field": "invalid"}])
+def test_from_app_json_invalid_configuration(
+    basic_app_data, create_app_json, configuration
+):
+    """Test that configuration structures still need to pass model validation."""
+    app_json_path = create_app_json({**basic_app_data, "configuration": configuration})
+
+    with pytest.raises(ValueError, match="configuration"):
         AppMetaDeserializer.from_app_json(app_json_path)
 
 
@@ -778,7 +791,7 @@ def test_complex_output_specification():
     class ComplexActionDetails(ActionOutput):
         message: str
         error: ErrorMessage
-        total: float
+        total: int
         users: list[ComplexActionUser]
         stupid_nested: list[list[list[list[list[NestedData]]]]]
 
@@ -796,7 +809,7 @@ def test_complex_output_specification():
             {
                 "message": "Operation completed",
                 "error": {"code": 0, "message": "No error"},
-                "total": 100.0,
+                "total": 100,
                 "users": [
                     {"name": "user1", "contrived": [["a", "b", "c"], ["d", "e", "f"]]},
                     {"name": "user2", "contrived": []},
@@ -806,7 +819,7 @@ def test_complex_output_specification():
             {
                 "message": "Another operation",
                 "error": {"code": 0, "message": "No error"},
-                "total": 200.0,
+                "total": 200,
                 "users": [{"name": "user3", "contrived": [[]]}],
                 "stupid_nested": [[[[[{"deeply_nested": "value"}]]]]],
             },

@@ -2,6 +2,7 @@ __lazy_modules__ = {
     "ast",
     "collections.abc",
     "dataclasses",
+    "soar_sdk.asset",
     "soar_sdk.code_renderers.renderer",
     "soar_sdk.meta.datatypes",
 }
@@ -10,8 +11,9 @@ import ast
 import dataclasses
 from collections.abc import Iterator
 
+from soar_sdk.asset import FieldCategory
 from soar_sdk.code_renderers.renderer import AstRenderer
-from soar_sdk.meta.datatypes import to_python_type
+from soar_sdk.meta.datatypes import PASSWORD_DATATYPES, to_python_type
 
 
 @dataclasses.dataclass
@@ -25,6 +27,7 @@ class AssetContext:
     data_type: str
     value_list: list[str] | None
     alias: str | None = None
+    category: FieldCategory = FieldCategory.CONNECTIVITY
 
     @property
     def is_str(self) -> bool:
@@ -113,9 +116,26 @@ class AssetRenderer(AstRenderer[list[AssetContext]]):
                     ast.keyword(arg="is_python_script", value=ast.Constant(value=True))
                 )
 
+            if field.data_type.lower() in PASSWORD_DATATYPES:
+                field_kwargs.append(
+                    ast.keyword(arg="sensitive", value=ast.Constant(value=True))
+                )
+
             if field.alias is not None:
                 field_kwargs.append(
                     ast.keyword(arg="alias", value=ast.Constant(value=field.alias))
+                )
+
+            if field.category is not FieldCategory.CONNECTIVITY:
+                field_kwargs.append(
+                    ast.keyword(
+                        arg="category",
+                        value=ast.Attribute(
+                            value=ast.Name(id="FieldCategory", ctx=ast.Load()),
+                            attr=field.category.name,
+                            ctx=ast.Load(),
+                        ),
+                    )
                 )
 
             field_statement = ast.AnnAssign(

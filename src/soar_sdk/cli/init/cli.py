@@ -12,6 +12,7 @@ __lazy_modules__ = {
     "rich.markup",
     "rich.panel",
     "shutil",
+    "soar_sdk.asset",
     "soar_sdk.cli.init.wizard",
     "soar_sdk.cli.manifests.deserializers",
     "soar_sdk.cli.utils",
@@ -50,6 +51,7 @@ from rich.console import Console
 from rich.markup import escape as rescape
 from rich.panel import Panel
 
+from soar_sdk.asset import FieldCategory
 from soar_sdk.cli.init.wizard import (
     DEFAULT_COPYRIGHT,
     DEFAULT_PUBLISHER,
@@ -326,6 +328,7 @@ def init_sdk_app(
     lean: bool = False,
     app_content: list[ast.stmt] | None = None,
     asset_class: ast.ClassDef | None = None,
+    display_name: str | None = None,
 ) -> None:
     """Initialize a new SOAR app in the specified directory."""
     app_dir.mkdir(exist_ok=True)
@@ -379,7 +382,7 @@ def init_sdk_app(
 
     rprint("[blue]Creating app code")
     app_context = AppContext(
-        name=name,
+        name=display_name or name,
         app_type=type,
         logo=logo.name,
         logo_dark=logo_dark.name,
@@ -512,6 +515,7 @@ def convert_connector_to_sdk(
 
     init_sdk_app(
         name=app_meta.project_name,
+        display_name=app_meta.name,
         description=app_meta.description,
         authors=[author.name for author in app_meta.contributors],
         python_versions=enforced_python_versions,
@@ -526,7 +530,7 @@ def convert_connector_to_sdk(
         product=app_meta.product_name,
         publisher=app_meta.publisher,
         logo=app_dir / app_meta.logo,
-        logo_dark=app_dir / app_meta.logo_dark,
+        logo_dark=app_dir / (app_meta.logo_dark or app_meta.logo),
         fips_compliant=app_meta.fips_compliant,
         overwrite=overwrite,
         asset_class=generate_asset_definition_ast(app_meta),
@@ -642,6 +646,7 @@ def generate_asset_definition_ast(app_meta: AppMeta) -> ast.ClassDef:
                 data_type=config_spec["data_type"],
                 value_list=config_spec.get("value_list"),
                 alias=normalized.original if normalized.modified else None,
+                category=config_spec.get("category", FieldCategory.CONNECTIVITY),
             )
         )
 
