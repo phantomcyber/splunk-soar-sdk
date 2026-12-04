@@ -29,15 +29,21 @@ from urllib.parse import urlparse
 import extract_msg
 from bs4 import BeautifulSoup, UnicodeDammit  # type: ignore[attr-defined]
 
-from soar_sdk.extras.email.utils import URI_REGEX, clean_url, decode_uni_string, is_ip
+from soar_sdk.extras.email.utils import (
+    DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS,
+    URI_REGEX,
+    clean_url,
+    decode_uni_string,
+    is_ip,
+    iter_email_addresses,
+    validate_email_address_scan_limit,
+)
 from soar_sdk.logging import getLogger
 
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 MAX_MIME_DEPTH = 50
 
 logger = getLogger()
-
-EMAIL_REGEX = r"\b[A-Z0-9._%+-]+@+[A-Z0-9.-]+\.[A-Z]{2,}\b"
 
 
 def _walk_mime_parts(mail: Message) -> Iterator[Message]:
@@ -443,29 +449,34 @@ def extract_domains_from_urls(urls: list[str]) -> list[str]:
     for url in urls:
         try:
             parsed = urlparse(url)
-            if parsed.netloc and not is_ip(parsed.netloc):
-                domain = parsed.netloc.split(":")[0]
-                domains.add(domain)
-        except Exception as e:
-            logger.debug(f"Failed to parse URL for domain extraction: {e}")
+            _ = parsed.port  # Validate an explicitly supplied port.
+            host = parsed.hostname
+        except ValueError:
+            logger.debug("Skipping invalid URL during domain extraction")
             continue
+        if host and not is_ip(host):
+            domains.add(host)
 
     return sorted(domains)
 
 
-def extract_email_addresses_from_body(mail: Message) -> list[str]:
-    """Extract email addresses found in the email body."""
+def extract_email_addresses_from_body(
+    mail: Message, *, max_address_scan_chars: int = DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS
+) -> list[str]:
+    """Extract email addresses within a positive character limit per body.
+
+    Set ``max_address_scan_chars`` to a positive integer to override the
+    default of 1,048,576 characters for each plain-text or HTML body.
+    """
+    limit = validate_email_address_scan_limit(max_address_scan_chars)
     addresses: set[str] = set()
     body = extract_email_body(mail)
 
-    content = ""
-    if body.plain_text:
-        content += body.plain_text
-    if body.html:
-        content += body.html
-
-    if content:
-        matches = re.findall(EMAIL_REGEX, content, re.IGNORECASE)
-        addresses.update(m.lower() for m in matches)
+    for content in (body.plain_text, body.html):
+        if content:
+            addresses.update(
+                f"{local}@{domain}".lower()
+                for local, domain in iter_email_addresses(content, limit)
+            )
 
     return sorted(addresses)
