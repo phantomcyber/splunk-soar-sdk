@@ -438,6 +438,17 @@ class OnESPollDecorator:
                 ).items():
                     setattr(item, field, value)
 
+            def close_failed_poll() -> None:
+                try:
+                    if is_async_generator:
+                        asyncio.run(generator.aclose())
+                    else:
+                        generator.close()
+                except Exception:
+                    logger.warning(
+                        "Could not close the ES poll generator after a failed batch."
+                    )
+
             while not generator_exhausted:
                 batch: list[Finding] = []
                 remaining = batch_size
@@ -519,6 +530,7 @@ class OnESPollDecorator:
                     )
                 except Exception as e:
                     logger.error(f"Failed to bulk create findings: {e}")
+                    close_failed_poll()
                     if ingest_state is not None and ingest_state.in_transaction:
                         ingest_state.rollback()
                     for cid in pre_created_containers.values():
@@ -540,15 +552,7 @@ class OnESPollDecorator:
 
                 prefix_length = _successful_prefix_length(bulk_response, len(batch))
                 if prefix_length < len(batch):
-                    try:
-                        if is_async_generator:
-                            asyncio.run(generator.aclose())
-                        else:
-                            generator.close()
-                    except Exception:
-                        logger.warning(
-                            "Could not close the ES poll generator after a failed batch."
-                        )
+                    close_failed_poll()
                     if ingest_state is not None:
                         if prefix_length:
                             ingest_state.put_all(checkpoints[prefix_length - 1])

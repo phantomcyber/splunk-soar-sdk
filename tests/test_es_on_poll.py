@@ -1766,15 +1766,20 @@ def test_es_partial_failure_keeps_prior_successful_batches(app_with_action, mock
     assert not state.in_transaction
 
 
-def test_es_partial_response_cannot_persist_generator_cleanup(app_with_action, mocker):
+@pytest.mark.parametrize("transport_failure", [False, True])
+def test_es_failed_batch_cannot_persist_generator_cleanup(
+    app_with_action, mocker, transport_failure
+):
     app = app_with_action
     mock_asset_ingest_config(mocker, app, {"es_security_domain": "threat"})
     state = AssetState(app.actions_manager, "ingest", "1")
+    state["cursor"] = 0
     app.asset._ingest_state = state
     mocker.patch.object(app.soar_client, "MAX_BULK_FINDINGS", 2)
     mocker.patch.object(
         app.soar_client,
         "create_findings_bulk",
+        side_effect=RuntimeError("ES unavailable") if transport_failure else None,
         return_value={
             "status": "partial",
             "created": 1,
@@ -1795,6 +1800,6 @@ def test_es_partial_response_cannot_persist_generator_cleanup(app_with_action, m
             raise RuntimeError("private cleanup details")
 
     assert not poll(OnESPollParams())
-    assert state.get_all() == {"cursor": 1}
+    assert state.get_all() == {"cursor": 0 if transport_failure else 1}
     assert not state.in_transaction
     assert "private" not in app.actions_manager.get_action_results()[-1].get_message()
