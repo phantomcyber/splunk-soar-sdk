@@ -1,6 +1,6 @@
 import socket
 import tempfile
-from email.message import Message
+from email.message import EmailMessage, Message
 from pathlib import Path
 from unittest.mock import MagicMock, create_autospec, patch
 
@@ -644,9 +644,7 @@ def test_handle_if_body_no_disposition(
     bodies = []
     with tempfile.TemporaryDirectory() as tmp_dir:
         file_path = f"{tmp_dir}/test.txt"
-        result, process_further = processor._handle_if_body(
-            None, None, "text/plain", msg, bodies, file_path
-        )
+        result, process_further = processor._handle_if_body(msg, bodies, file_path)
     assert result == 1
     assert len(bodies) == 1
 
@@ -659,11 +657,10 @@ def test_handle_if_body_attachment(
 
     msg = Message()
     msg.set_payload("Test content")
+    msg["Content-Disposition"] = "attachment"
 
     bodies = []
-    result, process_further = processor._handle_if_body(
-        "attachment", None, "application/pdf", msg, bodies, "/path/file.pdf"
-    )
+    result, process_further = processor._handle_if_body(msg, bodies, "/path/file.pdf")
     assert result == 1
     assert process_further is True
     assert len(bodies) == 0
@@ -678,9 +675,7 @@ def test_handle_if_body_empty_payload(
     msg = Message()
 
     bodies = []
-    result, process_further = processor._handle_if_body(
-        None, None, "text/plain", msg, bodies, "/path/test.txt"
-    )
+    result, process_further = processor._handle_if_body(msg, bodies, "/path/test.txt")
     assert result == 1
     assert process_further is False
 
@@ -1090,6 +1085,93 @@ Test body content."""
 
     assert ret_val == 1
     assert message == "Email Processed"
+
+
+def test_process_email_decodes_named_inline_body_and_cleans_subject(
+    mock_context, email_config
+):
+    message = EmailMessage()
+    message["From"] = "sender@example.com"
+    message["Subject"] = "Weekly \u202eReport"
+    message.make_mixed()
+    body = EmailMessage()
+    body_text = "Résumé for help@support.example"
+    body.set_content(
+        body_text.encode("utf-16le"), maintype="text", subtype="plain", cte="base64"
+    )
+    body.set_param("charset", "utf-16le")
+    body.add_header("Content-Disposition", "inline", filename="résumé " * 55 + ".txt")
+    message.attach(body)
+    raw_email = message.as_string()
+
+    mock_context.soar.container.create.return_value = 123
+    processor = EmailProcessor(mock_context, email_config)
+    status, _ = processor.process_email(
+        MagicMock(), raw_email, "email-123", email_config, 1234567890.0
+    )
+
+    assert status == 1
+    container = mock_context.soar.container.create.call_args.args[0]
+    assert container["name"] == "Weekly Report"
+    assert container["data"]["raw_email"] == raw_email
+    assert any(
+        (artifact["cef"].get("bodyPart1") or "").strip() == body_text
+        for artifact in container["artifacts"]
+    )
+    assert {"destinationDnsDomain": "support.example"} in [
+        artifact["cef"] for artifact in container["artifacts"]
+    ]
+    mock_context.vault.add_attachment.assert_not_called()
+
+
+@pytest.mark.parametrize("multipart,has_name", [(False, False), (True, True)])
+def test_process_email_vaults_binary_parts_without_disposition(
+    mock_context, email_config, multipart, has_name
+):
+    part = EmailMessage()
+    payload = b"\x00\xff\r\nexample"
+    part.set_content(payload, maintype="application", subtype="octet-stream")
+    if has_name:
+        part.set_param("name", "Café \u200bnotes\u202e " * 40 + ".bin")
+    message = part
+    if multipart:
+        message = EmailMessage()
+        message.make_mixed()
+        message.attach(part)
+
+    mock_context.soar.container.create.return_value = 123
+    vault_sha1 = "a" * 40
+    mock_context.vault.get_attachment.return_value = [
+        {"metadata": {"sha1": vault_sha1}}
+    ]
+
+    def add_attachment(*, container_id, file_location, file_name, metadata):
+        assert container_id == 123
+        assert metadata == {"action": None, "app_run_id": None}
+        assert Path(file_location).name == f"part_{1 if multipart else 0}"
+        assert Path(file_location).read_bytes() == payload
+        assert len(file_name.encode("utf-8")) <= 255
+        assert file_name.endswith(".bin")
+        assert "\u200b" not in file_name
+        assert "\u202e" not in file_name
+        if has_name:
+            assert file_name.startswith("Café notes")
+        return "test-vault-id"
+
+    mock_context.vault.add_attachment.side_effect = add_attachment
+    processor = EmailProcessor(mock_context, email_config)
+    status, _ = processor.process_email(
+        MagicMock(), message.as_string(), "email-123", email_config, 1234567890.0
+    )
+
+    assert status == 1
+    vault_call = mock_context.vault.add_attachment.call_args.kwargs
+    artifact = mock_context.soar.artifact.create.call_args.args[0]
+    assert artifact["name"] == "Vault Artifact"
+    assert artifact["cef"]["fileName"] == vault_call["file_name"]
+    assert artifact["cef"]["vaultId"] == "test-vault-id"
+    assert artifact["cef"]["fileHashSha1"] == vault_sha1
+    assert not Path(vault_call["file_location"]).exists()
 
 
 def test_process_email_with_container_id(
@@ -1874,19 +1956,21 @@ def test_handle_save_ingested_error(
 def test_handle_attachment_long_filename(
     mock_context: ProcessEmailContext, email_config: dict[str, bool]
 ) -> None:
-    """Test _handle_attachment with very long filename."""
+    """Stage an attachment independently of its long display filename."""
     processor = EmailProcessor(mock_context, email_config)
-    processor._parsed_mail = {"files": []}
+    parsed_mail = {"bodies": [], "files": []}
+    processor._parsed_mail = parsed_mail
 
     msg = Message()
     msg.set_payload(b"Test content")
+    msg.add_header("Content-Disposition", "attachment", filename="a" * 300 + ".txt")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        long_name = "a" * 300 + ".txt"
-        file_path = f"{tmp_dir}/{long_name}"
-        result = processor._handle_attachment(msg, long_name, file_path)
-
-    assert result == 1
+        assert processor._handle_part(msg, 0, tmp_dir, True, parsed_mail) == 1
+        file_info = parsed_mail["files"][0]
+        assert file_info["file_name"] == "a" * 251 + ".txt"
+        assert Path(file_info["file_path"]) == Path(tmp_dir) / "part_0"
+        assert Path(file_info["file_path"]).read_bytes() == b"Test content"
 
 
 def test_parse_email_headers_base64_body(
@@ -2318,9 +2402,7 @@ def test_handle_if_body_html_with_style(
     bodies = []
     with tempfile.TemporaryDirectory() as tmp_dir:
         file_path = f"{tmp_dir}/test.html"
-        result, process_further = processor._handle_if_body(
-            None, None, "text/html", msg, bodies, file_path
-        )
+        result, process_further = processor._handle_if_body(msg, bodies, file_path)
 
     assert result == 1
     assert len(bodies) == 1
@@ -2909,60 +2991,49 @@ def test_handle_attachment_external_no_content(
     assert result == 1
 
 
-def test_handle_attachment_write_long_filename_fallback(
+def test_handle_attachment_stages_duplicate_filenames_separately(
     mock_context: ProcessEmailContext, email_config: dict[str, bool]
 ) -> None:
-    """Test _handle_attachment writes with long filename fallback."""
+    """Parts with the same display filename retain distinct staging paths."""
     processor = EmailProcessor(mock_context, email_config)
-    processor._parsed_mail = {"files": []}
+    parsed_mail = {"bodies": [], "files": []}
+    processor._parsed_mail = parsed_mail
 
     msg = Message()
     msg.set_payload(b"Test content")
+    msg.add_header("Content-Disposition", "attachment", filename="report.txt")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        long_name = "a" * 255 + ".txt"
-        file_path = f"{tmp_dir}/{long_name}"
-        result = processor._handle_attachment(msg, long_name, file_path)
-
-    assert result == 1
+        assert processor._handle_part(msg, 0, tmp_dir, True, parsed_mail) == 1
+        assert processor._handle_part(msg, 1, tmp_dir, True, parsed_mail) == 1
+        staged = parsed_mail["files"]
+        assert [file["file_name"] for file in staged] == ["report.txt", "report.txt"]
+        assert {Path(file["file_path"]).name for file in staged} == {"part_0", "part_1"}
 
 
 def test_parse_email_headers_body_extract_queue(
-    mock_context: ProcessEmailContext,
+    mock_context: ProcessEmailContext, email_config: dict[str, bool]
 ) -> None:
-    """Test _parse_email_headers extracts body from queue."""
+    """Only text bodies are included in header artifact body fields."""
+    from email.mime.application import MIMEApplication
     from email.mime.multipart import MIMEMultipart
     from email.mime.text import MIMEText
 
-    config = {
-        "extract_attachments": True,
-        "add_body_to_header_artifacts": True,
-        "extract_urls": True,
-        "extract_ips": True,
-        "extract_domains": True,
-        "extract_hashes": True,
-    }
-    mock_soar = MagicMock()
-    mock_vault = MagicMock()
-    context = ProcessEmailContext(
-        soar=mock_soar,
-        vault=mock_vault,
-        app_id="test",
-        folder_name="INBOX",
-        is_hex=False,
-    )
-    processor = EmailProcessor(context, config)
+    processor = EmailProcessor(mock_context, email_config)
 
     parsed_mail = {"email_headers": []}
 
     msg = MIMEMultipart()
     msg["From"] = "sender@example.com"
     msg["Message-ID"] = "<test@example.com>"
+    msg.attach(MIMEApplication(b"report bytes"))
     text_part = MIMEText("Body text", "plain")
     msg.attach(text_part)
 
     processor._parse_email_headers(parsed_mail, msg, add_email_id="test")
-    assert len(parsed_mail["email_headers"]) >= 1
+    cef = parsed_mail["email_headers"][0]["cef"]
+    assert cef["bodyPart1"] == "Body text"
+    assert "bodyPart2" not in cef
 
 
 def test_parse_email_headers_body_base64_encoding(
@@ -3287,9 +3358,7 @@ def test_decode_uni_string_unicode_dammit_append_error(
 
     with patch("soar_sdk.extras.email.utils.decode_header") as mock_decode:
         mock_decode.return_value = [(b"Test1", "utf-8"), (b"Test2", "utf-8")]
-        with patch(
-            "soar_sdk.extras.email.processor.UnicodeDammit", side_effect=mock_ud
-        ):
+        with patch("soar_sdk.extras.email.utils.UnicodeDammit", side_effect=mock_ud):
             result = decode_uni_string("test", "fallback")
 
     assert result is not None
@@ -3306,7 +3375,7 @@ def test_decode_uni_string_all_decoded(
 
     with patch("soar_sdk.extras.email.utils.decode_header") as mock_decode:
         mock_decode.return_value = [(b"Test", "utf-8")]
-        with patch("soar_sdk.extras.email.processor.UnicodeDammit", mock_ud):
+        with patch("soar_sdk.extras.email.utils.UnicodeDammit", mock_ud):
             result = decode_uni_string("=?UTF-8?B?VGVzdA==?=", "fallback")
 
     assert result is not None
@@ -3521,13 +3590,13 @@ def test_handle_if_body_inline_content_id(
     msg = Message()
     msg.set_payload("Inline content")
     msg["Content-Type"] = "text/plain"
+    msg["Content-Disposition"] = "inline"
+    msg["Content-ID"] = "<content-id-123>"
 
     bodies = []
     with tempfile.TemporaryDirectory() as tmp_dir:
         file_path = f"{tmp_dir}/test.txt"
-        result, process_further = processor._handle_if_body(
-            "inline", "content-id-123", "text/plain", msg, bodies, file_path
-        )
+        result, process_further = processor._handle_if_body(msg, bodies, file_path)
 
     assert result == 1
 
@@ -4234,16 +4303,15 @@ def test_handle_part_with_content_id_no_filename(
 ) -> None:
     """Test _handle_part uses content_id when no filename."""
     processor = EmailProcessor(mock_context, email_config)
-    processor._parsed_mail = {"files": []}
-
     parsed_mail = {
         "bodies": [],
         "files": [],
         "email_headers": [],
     }
+    processor._parsed_mail = parsed_mail
 
     msg = Message()
-    msg["Content-Type"] = "text/plain"
+    msg["Content-Type"] = "application/octet-stream"
     msg["Content-ID"] = "<content123@example.com>"
     msg.set_payload("Body content")
 
@@ -4251,6 +4319,7 @@ def test_handle_part_with_content_id_no_filename(
         result = processor._handle_part(msg, 0, tmp_dir, True, parsed_mail)
 
     assert result == 1
+    assert parsed_mail["files"][0]["file_name"] == "content123@example.com.bin"
 
 
 def test_parse_email_headers_body_unicode_decode_error(
@@ -5211,47 +5280,22 @@ def test_parse_email_headers_body_base64_fallback(
     assert len(parsed_mail["email_headers"]) >= 1
 
 
-def test_parse_email_headers_body_bytes_base64(
-    mock_context: ProcessEmailContext,
-) -> None:
-    """Test base64 encoding when payload is bytes."""
-    config = {
-        "extract_attachments": True,
-        "add_body_to_header_artifacts": True,
-        "extract_urls": True,
-        "extract_ips": True,
-        "extract_domains": True,
-        "extract_hashes": True,
-    }
-    mock_soar = MagicMock()
-    mock_vault = MagicMock()
-    context = ProcessEmailContext(
-        soar=mock_soar,
-        vault=mock_vault,
-        app_id="test",
-        folder_name="INBOX",
-        is_hex=False,
-    )
-    processor = EmailProcessor(context, config)
-
+def test_parse_email_headers_uses_replacement_text_when_detection_fails(
+    mock_context, email_config
+):
+    processor = EmailProcessor(mock_context, email_config)
     parsed_mail = {"email_headers": []}
-
     msg = Message()
     msg["From"] = "sender@example.com"
-    msg["Message-ID"] = "<test@example.com>"
+    msg["Content-Type"] = "text/plain; charset=utf-8"
     msg["Content-Transfer-Encoding"] = "8bit"
+    msg.set_payload(b"\xff text")
 
-    class BadBytes(bytes):
-        def decode(self, encoding="utf-8", errors="strict"):
-            raise UnicodeDecodeError("utf-8", b"", 0, 1, "invalid")
-
-    bad_bytes = BadBytes(b"\xff\xfe\x80\x81")
-    with patch.object(msg, "get_payload", return_value=bad_bytes):
+    with patch("soar_sdk.extras.email.utils.UnicodeDammit") as detector:
+        detector.return_value.unicode_markup = None
         processor._parse_email_headers(parsed_mail, msg, add_email_id="test")
 
-    assert len(parsed_mail["email_headers"]) >= 1
-    headers = parsed_mail["email_headers"][0]
-    assert headers.get("cef", {}).get("body_base64encoded") is True
+    assert parsed_mail["email_headers"][0]["cef"]["bodyPart1"] == "� text"
 
 
 def test_extract_urls_domains_link_text_no_http(
