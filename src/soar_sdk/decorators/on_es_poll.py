@@ -5,6 +5,8 @@ __lazy_modules__ = {
     "copy",
     "functools",
     "inspect",
+    "httpx2",
+    "json",
     "pydantic",
     "soar_sdk.abstract",
     "soar_sdk.action_results",
@@ -25,6 +27,7 @@ __lazy_modules__ = {
 
 import asyncio
 import inspect
+import json
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
@@ -32,6 +35,7 @@ from copy import deepcopy
 from functools import wraps
 from typing import TYPE_CHECKING, Any, get_args
 
+import httpx2
 from pydantic import SecretStr, ValidationError
 
 from soar_sdk.abstract import SOARClient
@@ -43,7 +47,11 @@ from soar_sdk.apis._es_findings import (
     _transport_factory_for,
 )
 from soar_sdk.concurrency import parallel_map
-from soar_sdk.decorators._es_poll import _run_direct_es_poll
+from soar_sdk.decorators._es_poll import (
+    _RECORD_REJECTION_STATUSES,
+    _is_record_rejection,
+    _run_direct_es_poll,
+)
 from soar_sdk.decorators._es_poll_preparation import (
     _FINDING_DEFAULT_FIELDS,
     _add_uploaded_attachment,
@@ -75,10 +83,10 @@ ESPollingYieldType = Finding
 ESPollingSendType = int | None
 
 
-def _successful_prefix_length(response: dict, batch_size: int) -> int:
-    """Return the confirmed successful prefix, or zero for ambiguous outcomes."""
+def _indexed_bulk_errors(response: dict, batch_size: int) -> dict[int, dict] | None:
+    """Return indexed rejections for a complete response."""
     if not isinstance(response, dict):
-        return 0
+        return None
     created = response.get("created")
     failed = response.get("failed")
     errors = response.get("errors")
@@ -90,20 +98,83 @@ def _successful_prefix_length(response: dict, batch_size: int) -> int:
         or created + failed != batch_size
         or not isinstance(errors, list)
     ):
-        return 0
-    indices = []
+        return None
+    indexed = {}
     for error in errors:
         if not isinstance(error, dict):
-            return 0
+            return None
         index = error.get("index")
-        if type(index) is not int or not 0 <= index < batch_size:
-            return 0
-        indices.append(index)
-    if len(set(indices)) != failed or len(indices) != failed:
-        return 0
-    if failed:
-        return min(indices)
-    return batch_size if response.get("status") == "success" else 0
+        if type(index) is not int or not 0 <= index < batch_size or index in indexed:
+            return None
+        indexed[index] = {
+            key: error[key]
+            for key in ("index", "error_code", "status_code")
+            if key in error
+        }
+    if len(indexed) != failed or (not failed and response.get("status") != "success"):
+        return None
+    return indexed
+
+
+def _create_classic_poll_findings(
+    soar: SOARClient, payloads: list[dict], container_ids: list[int | None] | None
+) -> list[dict]:
+    """Return a row per input, keeping unconfirmed rows eligible for replay."""
+
+    def submit(indices: list[int]) -> list[dict]:
+        try:
+            response = soar.create_findings_bulk(
+                [payloads[i] for i in indices],
+                container_ids=[container_ids[i] for i in indices]
+                if container_ids
+                else None,
+            )
+        except httpx2.HTTPStatusError as error:
+            status = error.response.status_code
+            if status not in _RECORD_REJECTION_STATUSES:
+                raise
+            if len(indices) == 1:
+                return [{"error_code": "validation", "status_code": status}]
+            # Request validation can reject a whole batch. Isolate each record so
+            # a bad one does not prevent its neighbors from being ingested.
+            return [retry([index])[0] for index in indices]
+        errors = _indexed_bulk_errors(response, len(indices))
+        if errors is None:
+            return [{"error_code": "unconfirmed"} for _ in indices]
+        ids = iter(response.get("container_ids") or ())
+        return [
+            errors.get(i) or {"success": True, "container_id": next(ids, None)}
+            for i in range(len(indices))
+        ]
+
+    def retry(indices: list[int]) -> list[dict]:
+        try:
+            return submit(indices)
+        except Exception:
+            # Other rows may already have been saved. Keep their results and
+            # leave this write unconfirmed without logging response content.
+            return [{"error_code": "unconfirmed"} for _ in indices]
+
+    rows = submit(list(range(len(payloads))))
+    # Classic errors carry an index and text, without a stable reason code.
+    # Retry precisely those rows once. A second indexed rejection is reported
+    # as rejected. An ambiguous retry still leaves the row eligible for replay.
+    untyped = [
+        i
+        for i, row in enumerate(rows)
+        if not row.get("success") and "error_code" not in row
+    ]
+    if untyped:
+        for i, outcome in zip(untyped, retry(untyped), strict=True):
+            rows[i] = (
+                {"disposition": "rejected"}
+                if "index" in outcome and "error_code" not in outcome
+                else outcome
+            )
+    for row in rows:
+        if _is_record_rejection(row):
+            row["disposition"] = "rejected"
+    return rows
 
 
 def _pre_create_containers(
@@ -228,11 +299,11 @@ class OnESPollDecorator:
         The generator should yield a `Finding`. Upon receiving an event from the generator, the SDK will submit the Finding to Splunk Enterprise Security and create a linked SOAR Container.
         The generator should accept a "send type" of `int | None`. When a Finding is successfully delivered to ES and linked to a Container, the SDK will send the Container ID back into the generator. The Container is useful for storing large attachments included with the Finding.
         Record resumable ingest state immediately before each yield, without
-        advancing past unyielded findings. After an unconfirmed write, the SDK
-        checkpoints only the confirmed prefix and stops polling. Findings from
-        that point onward may be delivered again. State written after a yield
-        may be retried conservatively. Classic SOAR polling reports a failed
-        action for an incomplete batch.
+        advancing past unyielded findings. The SDK reports rejected records
+        and continues polling. Unconfirmed writes stop the checkpoint before
+        the first row eligible for replay. State written after a yield may be
+        retried conservatively. Classic SOAR reports a failed action for an
+        incomplete batch.
 
         With bundle-provided ES execution context, findings are created directly
         without SOAR containers. The generator receives None; ordered creation
@@ -417,6 +488,8 @@ class OnESPollDecorator:
 
             last_container_id = None
             findings_created = 0
+            findings_processed = 0
+            rejected: list[int] = []
             max_findings = action_params.container_count or None
             batch_size = soar.MAX_BULK_FINDINGS
             generator_exhausted = False
@@ -449,11 +522,19 @@ class OnESPollDecorator:
                         "Could not close the ES poll generator after a failed batch."
                     )
 
+            def finish(status: bool, message: str) -> bool:
+                if rejected:
+                    message += f" Rejected {len(rejected)} finding(s)."
+                result = ActionResult(status=status, message=message)
+                for index in rejected:
+                    result.add_data({"index": index, "disposition": "rejected"})
+                return self.app._adapt_action_result(result, self.app.actions_manager)
+
             while not generator_exhausted:
                 batch: list[Finding] = []
                 remaining = batch_size
                 if max_findings is not None:
-                    remaining = min(remaining, max_findings - findings_created)
+                    remaining = min(remaining, max_findings - findings_processed)
 
                 if ingest_state is not None:
                     ingest_state.begin_transaction()
@@ -470,19 +551,13 @@ class OnESPollDecorator:
                         e.set_action_name(action_name)
                         if ingest_state is not None and ingest_state.in_transaction:
                             ingest_state.rollback()
-                        return self.app._adapt_action_result(
-                            ActionResult(status=False, message=str(e)),
-                            self.app.actions_manager,
-                        )
+                        return finish(False, str(e))
                     except Exception as e:
                         self.app.actions_manager.add_exception(e)
                         logger.error(f"Error during finding processing: {e!s}")
                         if ingest_state is not None and ingest_state.in_transaction:
                             ingest_state.rollback()
-                        return self.app._adapt_action_result(
-                            ActionResult(status=False, message=str(e)),
-                            self.app.actions_manager,
-                        )
+                        return finish(False, str(e))
 
                     if type(item) is not ESPollingYieldType:
                         logger.warning(
@@ -513,21 +588,33 @@ class OnESPollDecorator:
                         f"{containers_with_atts} container(s)"
                     )
 
-                findings_payload = [item.to_dict() for item in batch]
-
-                batch_container_ids: list[int | None] | None = None
-                if pre_created_containers:
-                    batch_container_ids = [
-                        pre_created_containers.get(idx) for idx in range(len(batch))
-                    ]
-
-                self.app.actions_manager.save_progress(
-                    f"Creating {len(batch)} finding(s) in bulk"
+                findings_payload = []
+                batch_indices = []
+                rows: list[dict] = [{"disposition": "rejected"} for _ in batch]
+                for index, item in enumerate(batch):
+                    try:
+                        payload = item.to_dict()
+                        json.dumps(payload, allow_nan=False)
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    findings_payload.append(payload)
+                    batch_indices.append(index)
+                batch_container_ids = (
+                    [pre_created_containers.get(index) for index in batch_indices]
+                    if pre_created_containers
+                    else None
                 )
+
                 try:
-                    bulk_response = soar.create_findings_bulk(
-                        findings_payload, container_ids=batch_container_ids
-                    )
+                    if findings_payload:
+                        self.app.actions_manager.save_progress(
+                            f"Creating {len(findings_payload)} finding(s) in bulk"
+                        )
+                        outcomes = _create_classic_poll_findings(
+                            soar, findings_payload, batch_container_ids
+                        )
+                        for index, outcome in zip(batch_indices, outcomes, strict=True):
+                            rows[index] = outcome
                 except Exception as e:
                     logger.error(f"Failed to bulk create findings: {e}")
                     close_failed_poll()
@@ -545,12 +632,21 @@ class OnESPollDecorator:
                         f"{findings_created} finding(s) created before failure. "
                         f"The failed batch ({len(batch)} finding(s)) will be retried on the next poll."
                     )
-                    return self.app._adapt_action_result(
-                        ActionResult(status=False, message=msg),
-                        self.app.actions_manager,
-                    )
+                    return finish(False, msg)
 
-                prefix_length = _successful_prefix_length(bulk_response, len(batch))
+                prefix_length = next(
+                    (
+                        i
+                        for i, row in enumerate(rows)
+                        if not row.get("success")
+                        and row.get("disposition") != "rejected"
+                    ),
+                    len(rows),
+                )
+                for index, row in enumerate(rows[:prefix_length], findings_processed):
+                    if row.get("disposition") == "rejected":
+                        rejected.append(index)
+                        logger.warning("ES polling rejected finding at index %s", index)
                 if prefix_length < len(batch):
                     close_failed_poll()
                     if ingest_state is not None:
@@ -564,44 +660,39 @@ class OnESPollDecorator:
                     # exception cleanup for the entire batch.
                     msg = (
                         "Bulk finding creation was incomplete. "
-                        f"Preserved the successful prefix ({prefix_length} finding(s)); "
+                        f"Preserved the resolved prefix ({prefix_length} finding(s)); "
                         "polling stopped so the remaining findings can be retried."
                     )
-                    return self.app._adapt_action_result(
-                        ActionResult(status=False, message=msg),
-                        self.app.actions_manager,
-                    )
+                    return finish(False, msg)
 
                 if ingest_state is not None and ingest_state.in_transaction:
                     ingest_state.commit()
 
-                created = bulk_response.get("created", 0)
-                failed = bulk_response.get("failed", 0)
+                created = sum(row.get("success", False) for row in rows)
+                failed = len(rows) - created
                 self.app.actions_manager.save_progress(
                     f"Created {created} finding(s), {failed} failed"
                 )
 
                 findings_created += created
+                findings_processed += len(rows)
 
-                response_container_ids: list[int | None] = bulk_response.get(
-                    "container_ids", []
-                )
+                response_container_ids = [
+                    row["container_id"] for row in rows if "container_id" in row
+                ]
                 if response_container_ids:
                     last_container_id = response_container_ids[-1]
 
-                if max_findings is not None and findings_created >= max_findings:
+                if max_findings is not None and findings_processed >= max_findings:
                     break
 
             self.app.actions_manager.save_progress(
                 f"Successfully added findings: {findings_created},"
             )
 
-            return self.app._adapt_action_result(
-                ActionResult(
-                    status=True,
-                    message=f"Finding processing complete. Created {findings_created} findings.",
-                ),
-                self.app.actions_manager,
+            return finish(
+                not rejected or bool(findings_created),
+                f"Finding processing complete. Created {findings_created} findings.",
             )
 
         inner.params_class = validated_params_class

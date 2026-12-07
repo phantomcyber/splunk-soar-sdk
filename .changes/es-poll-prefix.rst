@@ -1,1 +1,1 @@
-* Fix: Checkpoint only the confirmed prefix of an ES finding batch in classic and direct polling. A rejected finding stops the poll and remains eligible for replay. Correct repeatedly rejected records before the next poll can advance.
+* Fix: Report rejected ES findings and continue ingesting later records. Classic and direct polling preserve retry eligibility for unconfirmed writes.

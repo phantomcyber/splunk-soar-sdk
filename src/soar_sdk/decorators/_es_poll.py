@@ -55,6 +55,16 @@ if TYPE_CHECKING:
     from soar_sdk.asset_state import AssetStateType
 
 
+_RECORD_REJECTION_STATUSES = {400, 413, 422}
+
+
+def _is_record_rejection(outcome: dict[str, Any]) -> bool:
+    status = outcome.get("status_code")
+    return outcome.get("error_code") == "validation" and (
+        status is None or (type(status) is int and status in _RECORD_REJECTION_STATUSES)
+    )
+
+
 def _poll_error_details(stage: str, error: Exception) -> dict[str, str | int]:
     """Describe a polling failure without exception text or dynamic class names."""
     error_type = next(
@@ -294,12 +304,16 @@ def _run_direct_es_poll(
         for outcome in results[start:]:
             if not outcome["success"]:
                 index = outcome["index"]
-                first_failure = (
-                    index if first_failure is None else min(first_failure, index)
-                )
+                if _is_record_rejection(outcome):
+                    outcome["disposition"] = "rejected"
+                else:
+                    first_failure = (
+                        index if first_failure is None else min(first_failure, index)
+                    )
                 getLogger().warning(
-                    "ES polling could not confirm finding at index %s "
+                    "ES polling %s finding at index %s "
                     "(error_code=%s, status_code=%s, transport_reason=%s)",
+                    "rejected" if "disposition" in outcome else "could not confirm",
                     index,
                     outcome.get("error_code"),
                     outcome.get("status_code"),
@@ -414,6 +428,9 @@ def _run_direct_es_poll(
         else "success"
     )
     message = f"ES polling {status}: {created} created, {failed} failed."
+    rejected = sum(row.get("disposition") == "rejected" for row in results)
+    if rejected:
+        message += f" {rejected} finding(s) were rejected."
     if checkpoint_blocked:
         message += " The next poll will resume from the last confirmed checkpoint."
     if polling_errors:
@@ -442,6 +459,7 @@ def _run_direct_es_poll(
             "attachments_failed": upload_failed,
             "links_queued": links_queued,
             "links_failed": links_failed,
+            **({"rejected": rejected} if rejected else {}),
             **({"polling_errors": polling_errors} if polling_errors else {}),
         }
     )

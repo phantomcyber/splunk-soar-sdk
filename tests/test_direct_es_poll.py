@@ -751,7 +751,7 @@ def test_tls_failure_reason_is_in_poll_results_and_warning(
 
 @pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.parametrize("limit", [0, 3])
-def test_rejected_first_row_preserves_the_checkpoint_until_resolved(
+def test_rejected_records_do_not_block_later_batches(
     direct_app, httpx2_mock, mocker, monkeypatch, capsys, is_async, limit
 ):
     app = direct_app
@@ -765,12 +765,11 @@ def test_rejected_first_row_preserves_the_checkpoint_until_resolved(
     )
     monkeypatch.setattr(app.soar_client, "MAX_BULK_FINDINGS", 2)
     seen = []
-    reject = True
 
     def create(request):
         index = int(json.loads(request.content)["rule_title"])
         seen.append(index)
-        if reject:
+        if index < 2:
             return MockResponse(422, text=TOKEN)
         return MockResponse(201, json={"_time": "now", "finding_id": str(index)})
 
@@ -794,28 +793,34 @@ def test_rejected_first_row_preserves_the_checkpoint_until_resolved(
         def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
             yield from emails()
 
-    assert not poll(OnESPollParams(container_count=limit))
-    assert sorted(seen) == [0, 1]
-    assert saved == {}
+    assert poll(OnESPollParams(container_count=limit))
+    processed = limit or 5
+    assert sorted(seen) == list(range(processed))
+    assert saved["ingest"]["cursor"] == processed
     summary = outcome(app).get_summary()
-    assert summary["created"] == 0
+    assert summary["created"] == processed - 2
     assert summary["failed"] == 2
-    assert summary["status"] == "error"
+    assert summary["status"] == "partial"
+    assert summary["rejected"] == 2
+    assert [
+        row["index"]
+        for row in outcome(app).get_data()
+        if row.get("disposition") == "rejected"
+    ] == [0, 1]
     assert not summary["polling_failed"]
     logs = capsys.readouterr().out
-    assert logs.count("ES polling could not confirm finding at index") == 2
+    assert logs.count("ES polling rejected finding at index") == 2
     assert "error_code=validation" in logs
     assert "status_code=422" in logs
     assert TOKEN not in logs
 
-    # Reconstruct state before retrying with the source records corrected.
+    # The next poll starts after the persisted checkpoint.
     app.asset._ingest_state = AssetState(
         app.actions_manager, "ingest", "1", encrypted=False
     )
     seen.clear()
-    reject = False
     assert poll(OnESPollParams())
-    assert sorted(seen) == list(range(5))
+    assert sorted(seen) == list(range(processed, 5))
     assert saved["ingest"]["cursor"] == 5
 
 
@@ -887,7 +892,7 @@ def test_invalid_items_do_not_abort_poll(direct_app, httpx2_mock, all_invalid):
     assert "private contents" not in repr(vars(result))
 
 
-def test_invalid_yield_preserves_previous_checkpoint(direct_app, httpx2_mock):
+def test_invalid_yield_is_reported_and_checkpointed(direct_app, httpx2_mock):
     app = direct_app
     state = AssetState(app.actions_manager, "ingest", "1")
     app.asset._ingest_state = state
@@ -898,7 +903,8 @@ def test_invalid_yield_preserves_previous_checkpoint(direct_app, httpx2_mock):
         yield "invalid"
 
     assert not poll(OnESPollParams())
-    assert state.get_all() == {}
+    assert state["cursor"] == 1
+    assert outcome(app).get_data()[0]["disposition"] == "rejected"
     assert not httpx2_mock.calls
     assert not state.in_transaction
 

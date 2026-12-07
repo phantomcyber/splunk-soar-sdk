@@ -1,12 +1,13 @@
 from collections.abc import AsyncGenerator, Generator
 from unittest.mock import MagicMock
 
+import httpx2
 import pytest
 import pytest_mock
 
 from soar_sdk.app import App
 from soar_sdk.asset_state import AssetState
-from soar_sdk.decorators.on_es_poll import _successful_prefix_length
+from soar_sdk.decorators.on_es_poll import _indexed_bulk_errors
 from soar_sdk.exceptions import ActionFailure
 from soar_sdk.models.finding import Finding, FindingAttachment, FindingEmail
 from soar_sdk.params import OnESPollParams
@@ -1063,9 +1064,7 @@ def test_es_on_poll_bulk_partial_failure(
             "failed": 1,
             "findings": ["f1"],
             "container_ids": [42],
-            "errors": [
-                {"index": 1, "rule_title": "Bad Finding", "error": "invalid field"}
-            ],
+            "errors": [{"index": 1, "error_code": "unavailable"}],
         },
     )
     mock_asset_ingest_config(mocker, app_with_action, {"es_security_domain": "threat"})
@@ -1603,30 +1602,34 @@ def test_es_on_poll_no_ingest_state_empty_generator(
 @pytest.mark.parametrize(
     "response,expected",
     [
-        ({"status": "success", "created": 4, "failed": 0, "errors": []}, 4),
-        ({"created": 2, "failed": 2, "errors": [{"index": 3}, {"index": 1}]}, 1),
-        ({"created": 0, "failed": 4, "errors": [{"index": i} for i in range(4)]}, 0),
-        ({}, 0),
-        (None, 0),
-        ({"created": True, "failed": 3, "errors": []}, 0),
-        ({"created": 4, "failed": False, "errors": []}, 0),
-        ({"created": -1, "failed": 5, "errors": []}, 0),
-        ({"created": 5, "failed": -1, "errors": []}, 0),
-        ({"created": 2, "failed": 1, "errors": [{"index": 2}]}, 0),
-        ({"created": 3, "failed": 1, "errors": None}, 0),
-        ({"created": 3, "failed": 1, "errors": [None]}, 0),
-        ({"created": 3, "failed": 1, "errors": [{}]}, 0),
-        ({"created": 3, "failed": 1, "errors": [{"index": True}]}, 0),
-        ({"created": 3, "failed": 1, "errors": [{"index": -1}]}, 0),
-        ({"created": 3, "failed": 1, "errors": [{"index": 4}]}, 0),
-        ({"created": 3, "failed": 1, "errors": []}, 0),
-        ({"created": 2, "failed": 2, "errors": [{"index": 2}, {"index": 2}]}, 0),
-        ({"created": 3, "failed": 1, "errors": [{"index": 2}, {"index": 2}]}, 0),
-        ({"status": "partial", "created": 4, "failed": 0, "errors": []}, 0),
+        ({"status": "success", "created": 4, "failed": 0, "errors": []}, set()),
+        ({"created": 2, "failed": 2, "errors": [{"index": 3}, {"index": 1}]}, {1, 3}),
+        (
+            {"created": 0, "failed": 4, "errors": [{"index": i} for i in range(4)]},
+            {0, 1, 2, 3},
+        ),
+        ({}, None),
+        (None, None),
+        ({"created": True, "failed": 3, "errors": []}, None),
+        ({"created": 4, "failed": False, "errors": []}, None),
+        ({"created": -1, "failed": 5, "errors": []}, None),
+        ({"created": 5, "failed": -1, "errors": []}, None),
+        ({"created": 2, "failed": 1, "errors": [{"index": 2}]}, None),
+        ({"created": 3, "failed": 1, "errors": None}, None),
+        ({"created": 3, "failed": 1, "errors": [None]}, None),
+        ({"created": 3, "failed": 1, "errors": [{}]}, None),
+        ({"created": 3, "failed": 1, "errors": [{"index": True}]}, None),
+        ({"created": 3, "failed": 1, "errors": [{"index": -1}]}, None),
+        ({"created": 3, "failed": 1, "errors": [{"index": 4}]}, None),
+        ({"created": 3, "failed": 1, "errors": []}, None),
+        ({"created": 2, "failed": 2, "errors": [{"index": 2}, {"index": 2}]}, None),
+        ({"created": 3, "failed": 1, "errors": [{"index": 2}, {"index": 2}]}, None),
+        ({"status": "partial", "created": 4, "failed": 0, "errors": []}, None),
     ],
 )
-def test_bulk_response_confirmed_prefix(response, expected):
-    assert _successful_prefix_length(response, 4) == expected
+def test_bulk_response_indexed_rejections(response, expected):
+    rejected = _indexed_bulk_errors(response, 4)
+    assert (None if rejected is None else set(rejected)) == expected
 
 
 @pytest.mark.parametrize("async_poll", [False, True])
@@ -1662,7 +1665,9 @@ def test_es_partial_failure_preserves_prefix_and_retries_suffix(
             "status": "partial",
             "created": len(items) - len(failure_indices),
             "failed": len(failure_indices),
-            "errors": [{"index": i, "error": "rejected"} for i in failure_indices],
+            "errors": [
+                {"index": i, "error_code": "unavailable"} for i in failure_indices
+            ],
         }
 
     bulk.side_effect = response
@@ -1750,7 +1755,7 @@ def test_es_partial_failure_keeps_prior_successful_batches(app_with_action, mock
             "status": "partial",
             "created": 3,
             "failed": 1,
-            "errors": [{"index": 2, "error": "rejected"}],
+            "errors": [{"index": 2, "error_code": "unavailable"}],
         },
     ]
 
@@ -1784,7 +1789,13 @@ def test_es_failed_batch_cannot_persist_generator_cleanup(
             "status": "partial",
             "created": 1,
             "failed": 1,
-            "errors": [{"index": 1, "error": "private response details"}],
+            "errors": [
+                {
+                    "index": 1,
+                    "error_code": "unavailable",
+                    "error": "private response details",
+                }
+            ],
         },
     )
 
@@ -1803,3 +1814,130 @@ def test_es_failed_batch_cannot_persist_generator_cleanup(
     assert state.get_all() == {"cursor": 0 if transport_failure else 1}
     assert not state.in_transaction
     assert "private" not in app.actions_manager.get_action_results()[-1].get_message()
+
+
+@pytest.mark.parametrize(
+    "retry_result", ["accepted", "rejected", "ambiguous", "exception"]
+)
+def test_classic_retries_indexed_errors_without_reposting_successes(
+    app_with_action, mocker, retry_result
+):
+    app = app_with_action
+    mock_asset_ingest_config(mocker, app, {"es_security_domain": "threat"})
+    state = AssetState(app.actions_manager, "ingest", "1")
+    app.asset._ingest_state = state
+    mocker.patch.object(app.soar_client, "MAX_BULK_FINDINGS", 2)
+    calls = []
+
+    def create(items, **kwargs):
+        titles = [item["rule_title"] for item in items]
+        calls.append(titles)
+        if titles == ["first", "second"]:
+            return {
+                "created": 1,
+                "failed": 1,
+                "errors": [{"index": 0, "error": "unclassified"}],
+            }
+        if titles == ["first"]:
+            if retry_result == "exception":
+                request = httpx2.Request("POST", "https://soar.example.test/")
+                raise httpx2.HTTPStatusError(
+                    "Unavailable",
+                    request=request,
+                    response=httpx2.Response(503, request=request),
+                )
+            if retry_result == "ambiguous":
+                return {}
+            if retry_result == "rejected":
+                return {
+                    "created": 0,
+                    "failed": 1,
+                    "errors": [{"index": 0, "error": "row rejected"}],
+                }
+        return {**BULK_RESPONSE, "created": len(items)}
+
+    mocker.patch.object(app.soar_client, "create_findings_bulk", side_effect=create)
+
+    @app.on_es_poll()
+    def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
+        for index, title in enumerate(("first", "second", "later"), 1):
+            state["cursor"] = index
+            yield Finding(rule_title=title)
+
+    resolved = retry_result in {"accepted", "rejected"}
+    assert poll(OnESPollParams()) is resolved
+    assert calls == [["first", "second"], ["first"]] + ([["later"]] if resolved else [])
+    assert state.get("cursor") == (3 if resolved else None)
+    assert app.actions_manager.get_action_results()[-1].get_data() == (
+        [{"index": 0, "disposition": "rejected"}] if retry_result == "rejected" else []
+    )
+
+
+def test_classic_isolates_a_batch_rejection_and_reports_invalid_records(
+    app_with_action, mocker
+):
+    app = app_with_action
+    mock_asset_ingest_config(mocker, app, {"es_security_domain": "threat"})
+    state = AssetState(app.actions_manager, "ingest", "1")
+    app.asset._ingest_state = state
+    calls = []
+
+    def create(items, **kwargs):
+        titles = [item["rule_title"] for item in items]
+        calls.append(titles)
+        if "rejected by server" in titles:
+            request = httpx2.Request("POST", "https://soar.example.test/")
+            raise httpx2.HTTPStatusError(
+                "Invalid finding",
+                request=request,
+                response=httpx2.Response(400, request=request),
+            )
+        return BULK_RESPONSE
+
+    mocker.patch.object(app.soar_client, "create_findings_bulk", side_effect=create)
+
+    @app.on_es_poll()
+    def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
+        findings = (
+            Finding(rule_title="rejected by server"),
+            Finding(rule_title="invalid locally", additional_fields={"key": object()}),
+            Finding(rule_title="valid neighbor"),
+        )
+        for index, finding in enumerate(findings, 1):
+            state["cursor"] = index
+            yield finding
+
+    assert poll(OnESPollParams())
+    assert calls == [
+        ["rejected by server", "valid neighbor"],
+        ["rejected by server"],
+        ["valid neighbor"],
+    ]
+    assert state["cursor"] == 3
+    assert app.actions_manager.get_action_results()[-1].get_data() == [
+        {"index": i, "disposition": "rejected"} for i in range(2)
+    ]
+
+
+def test_classic_all_locally_rejected_rows_are_reported_and_count_toward_limit(
+    app_with_action, mocker
+):
+    app = app_with_action
+    mock_asset_ingest_config(mocker, app, {"es_security_domain": "threat"})
+    state = AssetState(app.actions_manager, "ingest", "1")
+    app.asset._ingest_state = state
+    bulk = mocker.patch.object(app.soar_client, "create_findings_bulk")
+
+    @app.on_es_poll()
+    def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
+        state["cursor"] = 1
+        yield Finding(rule_title="invalid locally", additional_fields={"key": object()})
+        state["cursor"] = 2
+        yield Finding(rule_title="the next poll will read this")
+
+    assert not poll(OnESPollParams(container_count=1))
+    assert state["cursor"] == 1
+    bulk.assert_not_called()
+    assert app.actions_manager.get_action_results()[-1].get_data() == [
+        {"index": 0, "disposition": "rejected"}
+    ]

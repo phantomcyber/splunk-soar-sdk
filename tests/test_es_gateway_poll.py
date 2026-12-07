@@ -653,7 +653,7 @@ def test_gateway_attempt_history_and_final_row(
     else:
         assert row["error_code"] == code
         assert row["status_code"] == status
-        assert "cursor" not in run.state
+        assert run.state.get("cursor") == (1 if code == "validation" else None)
 
 
 def test_direct_mode_still_reports_the_latest_row(direct_app, monkeypatch, httpx2_mock):
