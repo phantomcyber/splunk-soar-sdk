@@ -37,13 +37,12 @@ jobs:
           node-version: "lts/*"
       - name: Install semantic-release dependencies
         run: npm install --global semantic-release @semantic-release/exec @semantic-release/git
-      - name: Check out the target branch and merge onto it
+      - name: Preview the release from the PR merge commit
         env:
           BASE_BRANCH: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA"
           printf '%s\n' \
             "BASE_SHA=$BASE_SHA" \
             "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
@@ -51,14 +50,33 @@ jobs:
             main|alpha|beta) release_branch="$BASE_BRANCH" ;;
             *) release_branch=main ;;
           esac
-          git checkout -B "$release_branch" "$BASE_SHA"
-          git merge --ff-only "$HEAD_SHA"
-      - name: Run Semantic Release as a dry run
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
+          # pull_request checks out GitHub's merge commit, including the current base.
+          git checkout -B "$release_branch"
+          git fetch origin '+refs/notes/*:refs/notes/*'
+
+          # semantic-release checks push access even in dry-run mode. Give it a
+          # runner-local remote with the release branches, tags, and release notes refs.
+          preview_remote="$(mktemp -d "$RUNNER_TEMP/semantic-release.XXXXXX")/preview.git"
+          git clone --mirror . "$preview_remote"
+          for branch in main alpha beta; do
+            upstream="refs/remotes/origin/$branch"
+            if [[ "$branch" != "$release_branch" ]] && git show-ref --verify --quiet "$upstream"; then
+              git -C "$preview_remote" update-ref "refs/heads/$branch" "$upstream"
+            fi
+          done
+
+          # Keep commit analysis and note generation, and skip GitHub write checks.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path('.releaserc')
+          config = json.loads(path.read_text())
+          config['plugins'].remove('@semantic-release/github')
+          path.write_text(json.dumps(config))
+          PY
           unset GITHUB_ACTIONS GITHUB_REF GITHUB_EVENT_NAME
-          semantic-release --dry-run --no-ci
+          semantic-release --dry-run --no-ci --repository-url "$preview_remote"
       - name: Validate changelog fragments
         env:
           BASE_SHA: ${{ env.BASE_SHA }}
@@ -72,7 +90,18 @@ jobs:
             python3 .github/utils/changelog.py validate \
               --forbid-new "$BASE_SHA" "$HEAD_SHA"
           fi
+      - name: Show release preview in job summary
+        run: |
+          if [[ -s release_version.txt ]]; then
+            {
+              printf '### Release preview: %s\n\n' "$(cat release_version.txt)"
+              cat release_notes.txt
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Merging this PR will not result in a release.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Comment release notes on the PR
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v7
         with:
           script: |
