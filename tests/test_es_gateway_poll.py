@@ -146,13 +146,13 @@ def run_poll(app, titles, *, attached=()):
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
         ran.append((params.access_token, params.base_url))
-        for title in titles:
+        for index, title in enumerate(titles, 1):
+            state["cursor"] = index
             yield (
                 attached_finding(title)
                 if title in attached
                 else Finding(rule_title=title)
             )
-        state["cursor"] = len(titles)
 
     ok = poll(OnESPollParams())
     return SimpleNamespace(ok=ok, result=outcome(app), state=state, ran=ran)
@@ -498,7 +498,7 @@ def test_retry_time_transport_failure_preserves_earlier_rows(
     assert associations(poll_attachments) == [
         [{"subject_id": "id-a", "attachment_ids": [poll_attachments.issued[0]]}]
     ]
-    assert run.state["cursor"] == len(titles)  # checkpoint committed
+    assert run.state["cursor"] == 1
     assert not run.state.in_transaction
     assert bridge.calls == 3
     # Only the initial create built a client; the retry built none, direct or gateway.
@@ -529,7 +529,7 @@ def test_retry_time_setup_failure_preserves_a_gateway_unknown_row_with_a_success
     assert associations(poll_attachments) == [
         [{"subject_id": "id-a", "attachment_ids": [poll_attachments.issued[0]]}]
     ]
-    assert run.state["cursor"] == 2
+    assert run.state["cursor"] == 1
     assert not run.state.in_transaction
 
 
@@ -562,7 +562,7 @@ def test_retry_time_client_construction_failure_preserves_earlier_rows(
     assert associations(poll_attachments) == [
         [{"subject_id": "id-a", "attachment_ids": [poll_attachments.issued[0]]}]
     ]
-    assert run.state["cursor"] == 2
+    assert run.state["cursor"] == 1
     assert SECRET not in repr(vars(run.result))
 
 
@@ -649,10 +649,11 @@ def test_gateway_attempt_history_and_final_row(
     assert row["success"] is success
     if success:
         assert row["finding_id"] == "id-a"
+        assert run.state["cursor"] == 1
     else:
         assert row["error_code"] == code
         assert row["status_code"] == status
-    assert run.state["cursor"] == 1  # checkpoint committed
+        assert run.state.get("cursor") == (1 if code == "validation" else None)
 
 
 def test_direct_mode_still_reports_the_latest_row(direct_app, monkeypatch, httpx2_mock):
@@ -677,7 +678,7 @@ def test_direct_mode_still_reports_the_latest_row(direct_app, monkeypatch, httpx
     assert row["error_code"] == "authorization"  # direct timeout carries no status
 
 
-def test_final_unknown_outcome_leaves_attachments_unlinked_and_advances(
+def test_final_unknown_outcome_leaves_attachments_unlinked_and_replayable(
     direct_app, poll_attachments, gateway, httpx2_mock, caplog, capsys
 ):
     script = Script({"a": [504]})
@@ -693,7 +694,7 @@ def test_final_unknown_outcome_leaves_attachments_unlinked_and_advances(
     assert row["attachments"][0]["success"] is True
     assert row["attachments"][0]["attachment_id"] == poll_attachments.issued[0]
     assert associations(poll_attachments) == []
-    assert run.state["cursor"] == 1
+    assert "cursor" not in run.state
     output = all_output(caplog, capsys)
     assert "error_code=timeout" in output
     assert "status_code=504" in output
