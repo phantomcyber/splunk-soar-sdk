@@ -1880,7 +1880,9 @@ def test_classic_isolates_a_batch_rejection_and_reports_invalid_records(
     mock_asset_ingest_config(mocker, app, {"es_security_domain": "threat"})
     state = AssetState(app.actions_manager, "ingest", "1")
     app.asset._ingest_state = state
+    mocker.patch.object(app.soar_client, "MAX_BULK_FINDINGS", 3)
     calls = []
+    container_ids = []
 
     def create(items, **kwargs):
         titles = [item["rule_title"] for item in items]
@@ -1899,23 +1901,24 @@ def test_classic_isolates_a_batch_rejection_and_reports_invalid_records(
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
         findings = (
-            Finding(rule_title="rejected by server"),
-            Finding(rule_title="invalid locally", additional_fields={"key": object()}),
             Finding(rule_title="valid neighbor"),
+            Finding(rule_title="invalid locally", additional_fields={"key": object()}),
+            Finding(rule_title="rejected by server"),
         )
         for index, finding in enumerate(findings, 1):
             state["cursor"] = index
-            yield finding
+            container_ids.append((yield finding))
 
     assert poll(OnESPollParams())
     assert calls == [
-        ["rejected by server", "valid neighbor"],
-        ["rejected by server"],
+        ["valid neighbor", "rejected by server"],
         ["valid neighbor"],
+        ["rejected by server"],
     ]
     assert state["cursor"] == 3
+    assert container_ids == [None, None, None]
     assert app.actions_manager.get_action_results()[-1].get_data() == [
-        {"index": i, "disposition": "rejected"} for i in range(2)
+        {"index": i, "disposition": "rejected"} for i in (1, 2)
     ]
 
 

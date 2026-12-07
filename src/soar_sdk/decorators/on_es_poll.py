@@ -677,11 +677,7 @@ class OnESPollDecorator:
                 findings_created += created
                 findings_processed += len(rows)
 
-                response_container_ids = [
-                    row["container_id"] for row in rows if "container_id" in row
-                ]
-                if response_container_ids:
-                    last_container_id = response_container_ids[-1]
+                last_container_id = rows[-1].get("container_id")
 
                 if max_findings is not None and findings_processed >= max_findings:
                     break
