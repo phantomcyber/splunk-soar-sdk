@@ -29,7 +29,15 @@ from urllib.parse import urlparse
 import extract_msg
 from bs4 import BeautifulSoup, UnicodeDammit  # type: ignore[attr-defined]
 
-from soar_sdk.extras.email.utils import URI_REGEX, clean_url, decode_uni_string, is_ip
+from soar_sdk.extras.email.utils import (
+    URI_REGEX,
+    EmailHeaderItem,
+    clean_url,
+    decode_uni_string,
+    email_header_items,
+    group_email_headers,
+    is_ip,
+)
 from soar_sdk.logging import getLogger
 
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -60,7 +68,11 @@ def _walk_mime_parts(mail: Message) -> Iterator[Message]:
 
 @dataclass
 class EmailHeaders:
-    """Extracted email headers from an RFC 5322 message."""
+    """Extracted email headers from an RFC 5322 message.
+
+    Use header_items for message order across all header names. In raw_headers,
+    a repeated name maps to an ordered list. A singleton keeps its scalar value.
+    """
 
     email_id: str | None = None
     message_id: str | None = None
@@ -76,6 +88,7 @@ class EmailHeaders:
     reply_to: str | None = None
     content_type: str | None = None
     raw_headers: dict[str, Any] = field(default_factory=dict)
+    header_items: list[EmailHeaderItem] = field(default_factory=list)
 
 
 @dataclass
@@ -128,6 +141,7 @@ class EmailData:
                 "reply_to": self.headers.reply_to,
                 "content_type": self.headers.content_type,
                 "raw_headers": self.headers.raw_headers,
+                "header_items": self.headers.header_items,
             },
             "body": {
                 "plain_text": self.body.plain_text,
@@ -219,10 +233,11 @@ def extract_email_headers(mail: Message, email_id: str | None = None) -> EmailHe
     received_headers = mail.get_all("Received") or []
     headers.received = [str(r) for r in received_headers]
 
-    for key, value in mail.items():
-        if key.lower() == "received":
-            continue
-        headers.raw_headers[key] = _decode_header_value(str(value)) if value else None
+    headers.header_items = email_header_items(mail)
+    headers.raw_headers = group_email_headers(
+        (item["name"], _decode_header_value(item["value"]))
+        for item in headers.header_items
+    )
 
     return headers
 
