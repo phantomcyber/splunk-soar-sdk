@@ -479,7 +479,10 @@ def test_polling_default_precedence_matches_across_transports(
         app.soar_client,
         "create_findings_bulk",
         return_value={
+            "status": "success",
             "created": 1,
+            "failed": 0,
+            "errors": [],
             "results": [{"index": 0, "success": True, "finding_id": "created"}],
         },
     )
@@ -530,7 +533,10 @@ def test_uploaded_email_metadata_and_raw_selection_match_across_transports(
         app.soar_client,
         "create_findings_bulk",
         return_value={
+            "status": "success",
             "created": 1,
+            "failed": 0,
+            "errors": [],
             "results": [{"index": 0, "success": True, "finding_id": "created"}],
         },
     )
@@ -560,7 +566,7 @@ def test_uploaded_email_metadata_and_raw_selection_match_across_transports(
     assert email["body"] == "body"
 
 
-def test_partial_failures_are_reported_and_checkpoint_advances(direct_app, httpx2_mock):
+def test_partial_failures_checkpoint_only_the_confirmed_prefix(direct_app, httpx2_mock):
     app = direct_app
     state = AssetState(app.actions_manager, "ingest", "1")
     app.asset._ingest_state = state
@@ -577,7 +583,10 @@ def test_partial_failures_are_reported_and_checkpoint_advances(direct_app, httpx
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
+        progress = {"indices": []}
         for index in range(5):
+            progress["indices"].append(index)
+            state["progress"] = progress
             yield Finding(rule_title=str(index))
         state["cursor"] = 5
 
@@ -601,14 +610,46 @@ def test_partial_failures_are_reported_and_checkpoint_advances(direct_app, httpx
         None,
     ]
     assert route.call_count == 9
-    assert state["cursor"] == 5
+    assert state.get_all() == {"progress": {"indices": [0]}}
+    assert "last confirmed checkpoint" in result.get_message()
     assert not state.in_transaction
     assert TOKEN not in repr(vars(result))
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"index": 1, "success": True}],
+        [{"index": False, "success": True}],
+        [{"index": 0, "success": 1}],
+    ],
+)
+def test_ambiguous_bulk_results_do_not_advance_checkpoint(direct_app, mocker, rows):
+    app = direct_app
+    state = AssetState(app.actions_manager, "ingest", "1", encrypted=False)
+    state.put_all({"progress": {"cursor": 10}})
+    app.asset._ingest_state = state
+    mocker.patch.object(
+        app.soar_client, "create_findings_bulk", return_value={"results": rows}
+    )
+
+    @app.on_es_poll()
+    def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
+        state["progress"]["cursor"] += 1
+        yield Finding(rule_title="next")
+
+    assert not poll(OnESPollParams())
+    assert state.get_all() == {"progress": {"cursor": 10}}
+    assert not state.in_transaction
+    assert outcome(app).get_summary()["polling_errors"] == [
+        {"stage": "create_findings", "error_type": "FindingAPIError"}
+    ]
+
+
 @pytest.mark.parametrize("with_attachments", [False, True])
 @pytest.mark.parametrize("failure", [403, 429, 503, "timeout"])
-def test_failed_emails_are_skipped_and_not_replayed_on_next_poll(
+def test_failed_email_replays_with_the_same_idempotency_key(
     direct_app,
     poll_attachments,
     httpx2_mock,
@@ -628,11 +669,14 @@ def test_failed_emails_are_skipped_and_not_replayed_on_next_poll(
     if not with_attachments:
         monkeypatch.setattr(app.soar_client, "MAX_BULK_FINDINGS", 2)
     seen = []
+    keys = {}
     reject = True
 
     def create(request):
-        index = int(json.loads(request.content)["rule_title"])
+        payload = json.loads(request.content)
+        index = int(payload["rule_title"])
         seen.append(index)
+        keys.setdefault(index, set()).add(payload["source_event_guid"])
         if reject and index == 2:
             if failure == "timeout":
                 raise httpx2.ReadTimeout(TOKEN)
@@ -643,27 +687,34 @@ def test_failed_emails_are_skipped_and_not_replayed_on_next_poll(
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
-        for index in range(state.get("cursor", 0), 6):
-            state["cursor"] = index + 1
-            yield (
-                attached_finding(str(index), names=("email.eml",) * 7)
-                if with_attachments
-                else Finding(rule_title=str(index))
-            )
+        try:
+            for index in range(state.get("cursor", 0), 6):
+                state["cursor"] = index + 1
+                finding = (
+                    attached_finding(str(index), names=("email.eml",) * 7)
+                    if with_attachments
+                    else Finding(rule_title=str(index))
+                )
+                finding.source_record_id = str(index)
+                yield finding
+        finally:
+            if reject:
+                state["cleanup"] = True
 
     assert poll(OnESPollParams())
     assert sorted(seen[:2]) == [0, 1]
     assert sorted(seen[2:4]) == [2, 3]
-    assert seen[4:-2] == ([] if failure == 403 else [2, 2])
-    assert sorted(seen[-2:]) == [4, 5]
-    assert state["cursor"] == 6
-    assert saved["ingest"]["cursor"] == 6
+    assert seen[4:] == ([] if failure == 403 else [2, 2])
+    assert state["cursor"] == 2
+    assert saved["ingest"]["cursor"] == 2
+    assert "cleanup" not in state
     assert not state.in_transaction
     assert outcome(app).get_summary()["failed"] == 1
     reject = False
     seen.clear()
     assert poll(OnESPollParams())
-    assert seen == []
+    assert sorted(seen) == [2, 3, 4, 5]
+    assert all(len(guids) == 1 for guids in keys.values())
     assert state["cursor"] == 6
     assert not state.in_transaction
 
@@ -700,7 +751,7 @@ def test_tls_failure_reason_is_in_poll_results_and_warning(
 
 @pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.parametrize("limit", [0, 3])
-def test_rejected_email_batch_does_not_block_later_mail(
+def test_rejected_first_row_preserves_the_checkpoint_until_resolved(
     direct_app, httpx2_mock, mocker, monkeypatch, capsys, is_async, limit
 ):
     app = direct_app
@@ -714,11 +765,12 @@ def test_rejected_email_batch_does_not_block_later_mail(
     )
     monkeypatch.setattr(app.soar_client, "MAX_BULK_FINDINGS", 2)
     seen = []
+    reject = True
 
     def create(request):
         index = int(json.loads(request.content)["rule_title"])
         seen.append(index)
-        if index < 3:
+        if reject:
             return MockResponse(422, text=TOKEN)
         return MockResponse(201, json={"_time": "now", "finding_id": str(index)})
 
@@ -742,32 +794,31 @@ def test_rejected_email_batch_does_not_block_later_mail(
         def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
             yield from emails()
 
-    assert poll(OnESPollParams(container_count=limit)) is (limit == 0)
-    assert sorted(seen) == list(range(limit or 5))
-    assert saved["ingest"]["cursor"] == (limit or 5)
+    assert not poll(OnESPollParams(container_count=limit))
+    assert sorted(seen) == [0, 1]
+    assert saved == {}
     summary = outcome(app).get_summary()
-    assert summary["created"] == (0 if limit else 2)
-    assert summary["failed"] == 3
-    assert summary["status"] == ("error" if limit else "partial")
+    assert summary["created"] == 0
+    assert summary["failed"] == 2
+    assert summary["status"] == "error"
     assert not summary["polling_failed"]
     logs = capsys.readouterr().out
-    assert logs.count("ES polling skipped finding at index") == 3
+    assert logs.count("ES polling could not confirm finding at index") == 2
     assert "error_code=validation" in logs
     assert "status_code=422" in logs
     assert TOKEN not in logs
 
-    # Reconstruct state to prove progress survives the next execution, including
-    # an all-failed run. The later emails are read without replaying rejected ones.
+    # Reconstruct state before retrying with the source records corrected.
     app.asset._ingest_state = AssetState(
         app.actions_manager, "ingest", "1", encrypted=False
     )
     seen.clear()
+    reject = False
     assert poll(OnESPollParams())
-    assert sorted(seen) == ([3, 4] if limit else [])
+    assert sorted(seen) == list(range(5))
     assert saved["ingest"]["cursor"] == 5
 
 
-@pytest.mark.parametrize("rejected", [False, True])
 @pytest.mark.parametrize("is_async", [False, True])
 def test_handler_failure_preserves_previous_batch_checkpoint(
     direct_app,
@@ -775,7 +826,6 @@ def test_handler_failure_preserves_previous_batch_checkpoint(
     mocker,
     monkeypatch,
     is_async,
-    rejected,
 ):
     app = direct_app
     saved = {}
@@ -786,9 +836,7 @@ def test_handler_failure_preserves_previous_batch_checkpoint(
     state = AssetState(app.actions_manager, "ingest", "1", encrypted=False)
     app.asset._ingest_state = state
     monkeypatch.setattr(app.soar_client, "MAX_BULK_FINDINGS", 2)
-    httpx2_mock.post(ENDPOINT).respond(
-        422 if rejected else 201, json={"_time": "now", "finding_id": "id"}
-    )
+    httpx2_mock.post(ENDPOINT).respond(201, json={"_time": "now", "finding_id": "id"})
 
     def findings():
         for index in range(3):
@@ -811,8 +859,8 @@ def test_handler_failure_preserves_previous_batch_checkpoint(
     assert not poll(OnESPollParams())
     assert state["cursor"] == 2
     assert saved["ingest"]["cursor"] == 2
-    assert outcome(app).get_summary()["created"] == (0 if rejected else 2)
-    assert outcome(app).get_summary()["failed"] == (2 if rejected else 0)
+    assert outcome(app).get_summary()["created"] == 2
+    assert outcome(app).get_summary()["failed"] == 0
     assert not state.in_transaction
 
 
@@ -839,9 +887,7 @@ def test_invalid_items_do_not_abort_poll(direct_app, httpx2_mock, all_invalid):
     assert "private contents" not in repr(vars(result))
 
 
-def test_invalid_yield_is_skipped_and_checkpoints_source_progress(
-    direct_app, httpx2_mock
-):
+def test_invalid_yield_preserves_previous_checkpoint(direct_app, httpx2_mock):
     app = direct_app
     state = AssetState(app.actions_manager, "ingest", "1")
     app.asset._ingest_state = state
@@ -852,7 +898,7 @@ def test_invalid_yield_is_skipped_and_checkpoints_source_progress(
         yield "invalid"
 
     assert not poll(OnESPollParams())
-    assert state["cursor"] == 1
+    assert state.get_all() == {}
     assert not httpx2_mock.calls
     assert not state.in_transaction
 

@@ -1764,3 +1764,37 @@ def test_es_partial_failure_keeps_prior_successful_batches(app_with_action, mock
     assert bulk.call_count == 2
     assert state.get_all() == {"cursor": 27}
     assert not state.in_transaction
+
+
+def test_es_partial_response_cannot_persist_generator_cleanup(app_with_action, mocker):
+    app = app_with_action
+    mock_asset_ingest_config(mocker, app, {"es_security_domain": "threat"})
+    state = AssetState(app.actions_manager, "ingest", "1")
+    app.asset._ingest_state = state
+    mocker.patch.object(app.soar_client, "MAX_BULK_FINDINGS", 2)
+    mocker.patch.object(
+        app.soar_client,
+        "create_findings_bulk",
+        return_value={
+            "status": "partial",
+            "created": 1,
+            "failed": 1,
+            "errors": [{"index": 1, "error": "private response details"}],
+        },
+    )
+
+    @app.on_es_poll()
+    def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
+        try:
+            state["cursor"] = 1
+            yield Finding(rule_title="confirmed")
+            state["cursor"] = 2
+            yield Finding(rule_title="unconfirmed")
+        finally:
+            state["cursor"] = 3
+            raise RuntimeError("private cleanup details")
+
+    assert not poll(OnESPollParams())
+    assert state.get_all() == {"cursor": 1}
+    assert not state.in_transaction
+    assert "private" not in app.actions_manager.get_action_results()[-1].get_message()

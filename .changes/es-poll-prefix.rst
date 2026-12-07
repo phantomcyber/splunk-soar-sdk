@@ -1,1 +1,1 @@
-* Fix: Preserve ingestion progress through the successful prefix of a partially failed ES finding batch and retry from the first failure.
+* Fix: Checkpoint only the confirmed prefix of an ES finding batch in classic and direct polling. A rejected finding stops the poll and remains eligible for replay. Correct repeatedly rejected records before the next poll can advance.

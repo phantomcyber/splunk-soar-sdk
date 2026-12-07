@@ -227,18 +227,20 @@ class OnESPollDecorator:
         Usage:
         The generator should yield a `Finding`. Upon receiving an event from the generator, the SDK will submit the Finding to Splunk Enterprise Security and create a linked SOAR Container.
         The generator should accept a "send type" of `int | None`. When a Finding is successfully delivered to ES and linked to a Container, the SDK will send the Container ID back into the generator. The Container is useful for storing large attachments included with the Finding.
-        In classic SOAR polling, checkpoint only the successful prefix of a
-        batch. On an incomplete response, stop and report a failed action.
-        Record resumable ingest state immediately before each yield. State
-        written only after a yield may be retried conservatively.
+        Record resumable ingest state immediately before each yield, without
+        advancing past unyielded findings. After an unconfirmed write, the SDK
+        checkpoints only the confirmed prefix and stops polling. Findings from
+        that point onward may be delivered again. State written after a yield
+        may be retried conservatively. Classic SOAR polling reports a failed
+        action for an incomplete batch.
 
         With bundle-provided ES execution context, findings are created directly
         without SOAR containers. The generator receives None; ordered creation
-        outcomes are returned in action-result data and mixed outcomes report
-        partial success. Local attachments are uploaded before finding creation;
+        outcomes are returned in action-result data, with a partial summary for
+        mixed outcomes. Local attachments are uploaded before finding creation;
         successful finding/file pairs are then queued for association.
-        After bounded retries, direct creation failures are skipped and staged
-        source checkpoints are committed so later messages can be ingested.
+        Set a stable `source_record_id` to reuse a finding's direct ES
+        idempotency key when it is delivered again.
         Connectors must handle source read/parse errors before yielding separately.
         """
         if self.app.actions_manager.get_action("on_es_poll"):
@@ -444,11 +446,7 @@ class OnESPollDecorator:
 
                 if ingest_state is not None:
                     ingest_state.begin_transaction()
-                checkpoints = (
-                    [deepcopy(ingest_state.get_all())]
-                    if ingest_state is not None
-                    else []
-                )
+                checkpoints = []
 
                 while len(batch) < remaining:
                     try:
@@ -542,9 +540,18 @@ class OnESPollDecorator:
 
                 prefix_length = _successful_prefix_length(bulk_response, len(batch))
                 if prefix_length < len(batch):
+                    try:
+                        if is_async_generator:
+                            asyncio.run(generator.aclose())
+                        else:
+                            generator.close()
+                    except Exception:
+                        logger.warning(
+                            "Could not close the ES poll generator after a failed batch."
+                        )
                     if ingest_state is not None:
                         if prefix_length:
-                            ingest_state.put_all(checkpoints[prefix_length])
+                            ingest_state.put_all(checkpoints[prefix_length - 1])
                             ingest_state.commit()
                         else:
                             ingest_state.rollback()
@@ -552,7 +559,7 @@ class OnESPollDecorator:
                     # these containers. Preserve them rather than running the
                     # exception cleanup for the entire batch.
                     msg = (
-                        f"Bulk finding creation was incomplete: {bulk_response}. "
+                        "Bulk finding creation was incomplete. "
                         f"Preserved the successful prefix ({prefix_length} finding(s)); "
                         "polling stopped so the remaining findings can be retried."
                     )
