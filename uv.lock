@@ -1651,7 +1651,7 @@ wheels = [
 
 [[package]]
 name = "splunk-soar-sdk"
-version = "9.0.1"
+version = "10.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
