@@ -317,6 +317,11 @@ class SOARAssetOAuthClient:
         extra_params: dict[str, Any] | None = None,
     ) -> OAuthToken:
         """Fetch an access token using client credentials grant."""
+        if self._config.grant_type == OAuthGrantType.PASSWORD:
+            raise OAuthClientError(
+                "The client credentials grant is unavailable on a password-grant client."
+            )
+
         data: dict[str, Any] = {
             "grant_type": OAuthGrantType.CLIENT_CREDENTIALS.value,
             "client_id": self._config.client_id,

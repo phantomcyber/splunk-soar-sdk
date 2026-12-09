@@ -61,11 +61,12 @@ Password Grant
 --------------
 
 The Resource Owner Password Credentials (ROPC) grant lets a connector exchange a
-user's username and password for an access token. Use it for legacy providers that
-require it. `Current OAuth security guidance <https://www.rfc-editor.org/rfc/rfc9700#section-2.4>`_
-advises against the grant because it exposes the user's password to the connector
-and does not support interactive MFA. Prefer authorization code with PKCE for
-user-delegated access or client credentials for service-to-service access.
+user's username and password for an access token. `RFC 9700, Section 2.4
+<https://www.rfc-editor.org/rfc/rfc9700.html#section-2.4>`_ states that the grant
+**MUST NOT be used**. It exposes the user's password to the connector and does
+not support interactive MFA. The SDK supports it for compatibility with legacy
+providers that require it. For new integrations, use authorization code with
+PKCE for user-delegated access or client credentials for service-to-service access.
 
 Define the username and passwords on the asset and mark the secret fields as
 sensitive. This example uses Test Connectivity to enroll and check API access.

@@ -240,6 +240,26 @@ class TestPasswordGrant:
             },
         }
 
+    def test_client_credentials_preserves_stored_password_token(
+        self, httpx2_mock, make_client
+    ):
+        endpoint = httpx2_mock.post(self.token_endpoint).mock(
+            side_effect=[
+                MockResponse(
+                    200, json={"access_token": "initial", "refresh_token": "saved"}
+                ),
+                MockResponse(200, json={"access_token": "replacement"}),
+            ]
+        )
+        client = make_client()
+        stored_token = self.enroll(client)
+
+        with pytest.raises(OAuthClientError, match="password-grant client"):
+            client.fetch_token_with_client_credentials()
+
+        assert endpoint.call_count == 1
+        assert make_client().get_stored_token() == stored_token
+
     @pytest.mark.parametrize(
         "changed",
         [
