@@ -2,7 +2,6 @@ __lazy_modules__ = {
     "json",
     "os",
     "pathlib",
-    "pydantic",
     "shutil",
     "soar_sdk.abstract",
     "soar_sdk.compat",
@@ -26,15 +25,13 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
-
 if TYPE_CHECKING:
     from soar_sdk.abstract import SOARClient
 
 from soar_sdk.compat import remove_when_soar_newer_than
 from soar_sdk.field_utils import parse_json_schema_extra
 from soar_sdk.input_spec import InputSpecification
-from soar_sdk.logging import getLogger
+from soar_sdk.logging import format_validation_error, getLogger
 from soar_sdk.meta.actions import ActionMeta
 from soar_sdk.shims.phantom.action_result import ActionResult as PhantomActionResult
 from soar_sdk.shims.phantom.base_connector import (
@@ -146,9 +143,10 @@ class ActionsManager(BaseConnector):
                         )
             try:
                 params = handler.meta.parameters.model_validate(param)
-            except (ValueError, ValidationError) as e:
+            except ValueError as e:
+                details = format_validation_error(e, handler.meta.parameters)
                 self.save_progress(
-                    f"Validation Error - the params data for action could not be parsed: {e!s}"
+                    f"Validation Error - the params data for action could not be parsed:\n{details}"
                 )
                 return
             handler(params)
