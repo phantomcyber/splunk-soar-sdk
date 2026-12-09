@@ -1,1 +1,1 @@
-* Fix: Keep webhook request secrets out of CLI diagnostics and redact sensitive action parameters.
+* Fix: Keep secret values out of webhook request and validation diagnostics, and redact sensitive action parameters in CLI logs.
