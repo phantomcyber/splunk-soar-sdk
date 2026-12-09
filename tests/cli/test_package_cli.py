@@ -627,9 +627,9 @@ def test_package_build_fetches_from_custom_index(
     assert wheel_resp_mock.called
 
 
-@pytest.mark.parametrize("credentials", ["index-url", "netrc"])
-def test_package_build_authenticates_to_locked_private_index(
-    httpx2_mock, sdist_build_mock, tmp_path, monkeypatch, credentials
+@pytest.mark.parametrize("credentials", ["index-url", "netrc", "missing"])
+def test_package_build_enforces_locked_private_index_authentication(
+    httpx2_mock, sdist_build_mock, tmp_path, monkeypatch, mocker, credentials
 ):
     example_app = tmp_path / "authenticated_index_app"
     copytree(Path("tests/example_app"), example_app)
@@ -652,8 +652,12 @@ def test_package_build_authenticates_to_locked_private_index(
     system_config.parent.mkdir(parents=True)
     netrc_file = tmp_path / "credentials.netrc"
     userinfo = "user:pass@" if credentials == "index-url" else ""
+    auth_policy = 'authenticate = "always"\n' if credentials == "missing" else ""
     system_config.write_text(
         f'[[index]]\nurl = "https://{userinfo}registry.example.org/simple"\n'
+        f"{auth_policy}"
+        '[[index]]\nurl = "https://unused.example.org/simple"\n'
+        'authenticate = "always"\n'
     )
     if credentials == "netrc":
         netrc_file.write_text("machine registry.example.org login user password pass\n")
@@ -664,18 +668,20 @@ def test_package_build_authenticates_to_locked_private_index(
     monkeypatch.delenv("UV_CONFIG_FILE", raising=False)
     monkeypatch.delenv("UV_NO_CONFIG", raising=False)
 
-    private_route = httpx2_mock.get(
-        private_url, headers__contains={"Authorization": "Basic dXNlcjpwYXNz"}
-    ).respond(content=artifact_content)
-    if credentials == "netrc":
-        httpx2_mock.get(private_url).respond(status_code=401)
-    public_route = httpx2_mock.get(url__regex=r".+/.+\.whl").respond(
-        content=artifact_content
-    )
+    if credentials != "missing":
+        private_route = httpx2_mock.get(
+            private_url, headers__contains={"Authorization": "Basic dXNlcjpwYXNz"}
+        ).respond(content=artifact_content)
+        if credentials == "netrc":
+            httpx2_mock.get(private_url).respond(status_code=401)
+        public_route = httpx2_mock.get(url__regex=r".+/.+\.whl").respond(
+            content=artifact_content
+        )
     output = tmp_path / "app.tgz"
     sdk_wheel = tmp_path / f"splunk_soar_sdk-{__version__}-py3-none-any.whl"
     sdk_wheel.write_bytes(b"test SDK wheel")
 
+    send = mocker.spy(httpx2.AsyncClient, "send")
     result = runner.invoke(
         package,
         [
@@ -687,6 +693,14 @@ def test_package_build_authenticates_to_locked_private_index(
             str(sdk_wheel),
         ],
     )
+
+    if credentials == "missing":
+        send.assert_not_called()
+        assert not output.exists()
+        assert result.exit_code == 2
+        assert "A locked package index requires credentials" in result.stderr
+        assert "registry.example.org" not in result.stderr
+        return
 
     assert result.exit_code == 0, result.exception
     assert private_route.call_count == 1
