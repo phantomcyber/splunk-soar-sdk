@@ -32,6 +32,10 @@ class _Index(TypedDict):
     authenticate: NotRequired[str]
 
 
+class MissingIndexCredentialsError(ValueError):
+    """The locked index requires authentication and has no credentials."""
+
+
 def _registry_key(url: httpx2.URL) -> httpx2.URL:
     path, separator, query = url.raw_path.partition(b"?")
     return url.copy_with(
@@ -143,6 +147,7 @@ class UvIndexAuth:
     def __init__(self, project: Path) -> None:
         self._netrc = _read_netrc()
         self._registries: dict[httpx2.URL, RegistryAuth | None] = {}
+        self._missing_required_credentials: set[httpx2.URL] = set()
         names: set[str] = set()
         for index in _configured_indexes(project):
             url = httpx2.URL(index["url"])
@@ -155,6 +160,7 @@ class UvIndexAuth:
             self._registries[key] = None
             if index.get("authenticate") == "never":
                 continue
+            required = index.get("authenticate") == "always"
             username, password = url.username, url.password
             if name is not None:
                 env_prefix = "UV_INDEX_" + re.sub(r"[^A-Z0-9]", "_", name.upper())
@@ -163,11 +169,11 @@ class UvIndexAuth:
             if password:
                 auth = RegistryAuth(url, httpx2.BasicAuth(username, password))
             else:
-                auth = self._netrc_auth(
-                    url, username, eager=index.get("authenticate") == "always"
-                )
+                auth = self._netrc_auth(url, username, eager=required)
                 if auth is None and username:
                     auth = RegistryAuth(url, httpx2.BasicAuth(username, ""))
+            if required and auth is None:
+                self._missing_required_credentials.add(key)
             self._registries[key] = auth
 
     def _netrc_auth(
@@ -190,6 +196,10 @@ class UvIndexAuth:
             return None
         url = httpx2.URL(registry)
         key = _registry_key(url)
+        if key in self._missing_required_credentials:
+            raise MissingIndexCredentialsError(
+                "A locked package index requires credentials. Configure uv index credentials or .netrc and try again."
+            )
         if key in self._registries:
             return self._registries[key]
         return self._netrc_auth(url)
