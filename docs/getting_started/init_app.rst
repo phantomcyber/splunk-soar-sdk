@@ -48,6 +48,22 @@ To build an app with the Splunk SOAR SDK, you can either start from scratch, or 
         - Initialization code
         - Action summaries
 
+        **Review the generated fields**
+
+        Review the numeric types and asset field categories in the generated ``src/app.py``.
+
+        - **Numeric types.** The legacy ``numeric`` type covers both whole numbers and fractions.
+          The converter generates ``int`` annotations for numeric asset fields, action parameters,
+          and action outputs. Keep ``int`` for whole-number fields such as IDs and counts. Change
+          the annotation to ``float`` wherever the app accepts or returns fractional values.
+          Both annotations appear as ``numeric`` in the generated manifest, so test fractional
+          values in the converted app.
+        - **Asset field categories.** The converter preserves explicit categories. When a field
+          has no category, it warns and assigns ``connectivity``. Use
+          ``category=FieldCategory.ACTION`` or ``category=FieldCategory.INGEST`` in ``AssetField(...)``
+          to group action or ingestion settings in the SOAR asset configuration form. Import
+          ``FieldCategory`` from ``soar_sdk.asset`` if the generated file does not already import it.
+
 .. _local_app_structure:
 
 The App Structure
