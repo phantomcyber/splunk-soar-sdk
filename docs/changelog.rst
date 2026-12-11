@@ -12,6 +12,24 @@ bugfix.
 .. dropdown:: SDK 10
    :open:
 
+   .. rubric:: 10.1.0 (2026-12-11)
+
+   * Feature: Add opt-in OAuth password-grant support for connectors that integrate with legacy providers.
+
+   * Fix: Preserve password fields (including legacy ``encrypted`` fields), action
+     names, app display names, and configuration categories during
+     ``soarapps convert``. Conversion reuses the light logo when a dark logo is
+     unspecified, warns about unsupported Python versions and missing categories,
+     and generates numeric fields as ``int``. Use ``float`` in the generated model
+     for fields that accept fractions.
+
+   * Fix: Use configured uv index and .netrc credentials when downloading locked dependencies for an app package.
+
+   * Fix: Keep secret values out of webhook request and validation diagnostics, and redact sensitive action parameters in CLI logs.
+
+   * Fix: Use SDK-generated paths for offline Vault attachments, preserve original
+     filenames as display names, and retain binary content byte for byte.
+
    .. rubric:: 10.0.0 (2026-12-07)
 
    **Breaking changes:**
