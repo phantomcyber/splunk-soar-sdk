@@ -9,13 +9,13 @@ from typing import Any
 from unittest.mock import patch
 
 import httpx2
+import httpx2_respx
 import pytest
-import respx
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from respx import MockResponse
+from httpx2_respx import MockResponse
 
 from soar_sdk.abstract import SOARClient, SOARClientAuth
 from soar_sdk.action_results import ActionOutput
@@ -248,8 +248,8 @@ def test_broker_loopback_keeps_certificate_verification(
             app_client.client.close()
 
 
-def test_soar_client_get(httpx2_mock, soar_client: ConcreteSOARClient):
-    route = httpx2_mock.get("https://localhost:9999/rest/test").respond(
+def test_soar_client_get(respx_mock, soar_client: ConcreteSOARClient):
+    route = respx_mock.get("https://localhost:9999/rest/test").respond(
         200, json={"ok": True}
     )
     response = soar_client.get("/rest/test")
@@ -257,14 +257,14 @@ def test_soar_client_get(httpx2_mock, soar_client: ConcreteSOARClient):
     assert response.json() == {"ok": True}
 
 
-def test_soar_client_get_raises_on_error(httpx2_mock, soar_client: ConcreteSOARClient):
-    httpx2_mock.get("https://localhost:9999/rest/test").respond(500)
+def test_soar_client_get_raises_on_error(respx_mock, soar_client: ConcreteSOARClient):
+    respx_mock.get("https://localhost:9999/rest/test").respond(500)
     with pytest.raises(httpx2.HTTPStatusError):
         soar_client.get("/rest/test")
 
 
-def test_soar_client_post(httpx2_mock, soar_client: ConcreteSOARClient):
-    route = httpx2_mock.post("https://localhost:9999/rest/data").respond(
+def test_soar_client_post(respx_mock, soar_client: ConcreteSOARClient):
+    route = respx_mock.post("https://localhost:9999/rest/data").respond(
         200, json={"id": 1}
     )
     response = soar_client.post("/rest/data", json={"name": "test"})
@@ -274,14 +274,14 @@ def test_soar_client_post(httpx2_mock, soar_client: ConcreteSOARClient):
     assert "Referer" in request.headers
 
 
-def test_soar_client_post_raises_on_error(httpx2_mock, soar_client: ConcreteSOARClient):
-    httpx2_mock.post("https://localhost:9999/rest/data").respond(403)
+def test_soar_client_post_raises_on_error(respx_mock, soar_client: ConcreteSOARClient):
+    respx_mock.post("https://localhost:9999/rest/data").respond(403)
     with pytest.raises(httpx2.HTTPStatusError):
         soar_client.post("/rest/data", json={"name": "test"})
 
 
-def test_soar_client_put(httpx2_mock, soar_client: ConcreteSOARClient):
-    route = httpx2_mock.put("https://localhost:9999/rest/data/1").respond(
+def test_soar_client_put(respx_mock, soar_client: ConcreteSOARClient):
+    route = respx_mock.put("https://localhost:9999/rest/data/1").respond(
         200, json={"updated": True}
     )
     response = soar_client.put("/rest/data/1", json={"name": "updated"})
@@ -291,8 +291,8 @@ def test_soar_client_put(httpx2_mock, soar_client: ConcreteSOARClient):
     assert "Referer" in request.headers
 
 
-def test_soar_client_put_raises_on_error(httpx2_mock, soar_client: ConcreteSOARClient):
-    httpx2_mock.put("https://localhost:9999/rest/data/1").respond(404)
+def test_soar_client_put_raises_on_error(respx_mock, soar_client: ConcreteSOARClient):
+    respx_mock.put("https://localhost:9999/rest/data/1").respond(404)
     with pytest.raises(httpx2.HTTPStatusError):
         soar_client.put("/rest/data/1", json={"name": "updated"})
 
@@ -328,11 +328,11 @@ def test_authenticate_soar_client_on_platform(
     assert mock_get_any_soar_call.call_count == 1
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_session_csrf_bootstrap_avoids_authenticated_homepage(
     simple_connector: AppClient,
     soar_client_auth_token: SOARClientAuth,
-    httpx2_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     """Fetch CSRF anonymously, then retain the execution session for REST writes."""
 
@@ -344,11 +344,11 @@ def test_session_csrf_bootstrap_avoids_authenticated_homepage(
             headers={"Set-Cookie": "csrftoken=login-csrf; Path=/"},
         )
 
-    login = httpx2_mock.get("https://10.34.5.6/login").mock(side_effect=login_response)
-    homepage = httpx2_mock.get("https://10.34.5.6/").mock(
+    login = respx_mock.get("https://10.34.5.6/login").mock(side_effect=login_response)
+    homepage = respx_mock.get("https://10.34.5.6/").mock(
         side_effect=httpx2.ReadTimeout("Slow authenticated homepage")
     )
-    rest_write = httpx2_mock.post("https://10.34.5.6/rest/container").respond(
+    rest_write = respx_mock.post("https://10.34.5.6/rest/container").respond(
         200, json={"id": 1}
     )
 
@@ -365,11 +365,11 @@ def test_session_csrf_bootstrap_avoids_authenticated_homepage(
     assert simple_connector.client.cookies.get("sessionid") == "example_token"
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 @pytest.mark.parametrize("use_session", [True, False])
 def test_csrf_bootstrap_uses_redirect_cookie(
     simple_connector: AppClient,
-    httpx2_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
     use_session: bool,
 ):
     """Use CSRF from the redirect itself without requesting its destination."""
@@ -379,18 +379,18 @@ def test_csrf_bootstrap_uses_redirect_cookie(
         username="" if use_session else "user",
         password="" if use_session else "password",
     )
-    login = httpx2_mock.get("https://10.34.5.6/login").respond(
+    login = respx_mock.get("https://10.34.5.6/login").respond(
         302,
         headers={
             "Location": "/",
             "Set-Cookie": "csrftoken=redirect-csrf; Path=/",
         },
     )
-    homepage = httpx2_mock.get("https://10.34.5.6/").mock(
+    homepage = respx_mock.get("https://10.34.5.6/").mock(
         side_effect=httpx2.ReadTimeout("Slow authenticated homepage")
     )
 
-    password_login = httpx2_mock.post("https://10.34.5.6/login").respond(
+    password_login = respx_mock.post("https://10.34.5.6/login").respond(
         200, headers={"Set-Cookie": "sessionid=password-session; Path=/"}
     )
 
@@ -409,12 +409,12 @@ def test_csrf_bootstrap_uses_redirect_cookie(
     assert password_login.call_count == (0 if use_session else 1)
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 @pytest.mark.parametrize("use_session", [True, False])
 @pytest.mark.parametrize("status_code", [200, 302])
 def test_csrf_bootstrap_requires_token(
     simple_connector: AppClient,
-    httpx2_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
     use_session: bool,
     status_code: int,
 ):
@@ -425,25 +425,25 @@ def test_csrf_bootstrap_requires_token(
         username="" if use_session else "user",
         password="" if use_session else "password",
     )
-    httpx2_mock.get("https://10.34.5.6/login").respond(
+    respx_mock.get("https://10.34.5.6/login").respond(
         status_code, headers={"Location": "/"}
     )
 
     with pytest.raises(ValueError, match="did not include a CSRF token"):
         simple_connector.authenticate_soar_client(auth)
 
-    assert httpx2_mock.calls.call_count == 1
+    assert respx_mock.calls.call_count == 1
 
 
 @pytest.mark.parametrize("status_code", [403, 500])
 def test_csrf_bootstrap_rejects_http_errors(
-    httpx2_mock,
+    respx_mock,
     simple_connector: AppClient,
     soar_client_auth_token: SOARClientAuth,
     status_code: int,
 ):
     """HTTP failures remain errors even if the response includes a CSRF cookie."""
-    httpx2_mock.get("https://10.34.5.6/login").respond(
+    respx_mock.get("https://10.34.5.6/login").respond(
         status_code,
         headers={"Set-Cookie": "csrftoken=error-csrf; Path=/"},
     )
@@ -475,12 +475,12 @@ def test_authenticate_skips_login_on_broker(mock_broker, simple_connector: AppCl
 
 
 @patch("soar_sdk.app_client.is_onprem_broker_install", return_value=True)
-def test_prepare_broker_request(mock_broker, httpx2_mock, simple_connector: AppClient):
+def test_prepare_broker_request(mock_broker, respx_mock, simple_connector: AppClient):
     """Test that broker requests are routed through api_proxy with auth headers."""
     simple_connector._broker_ph_auth_token = "broker-token"
     simple_connector._user_hash_key = "hash-key"
 
-    route = httpx2_mock.get(
+    route = respx_mock.get(
         "https://localhost:9999/rest/broker/api_proxy/rest/version"
     ).respond(200, json={"version": "6.4.1"})
     response = simple_connector.get("/rest/version")
@@ -495,13 +495,13 @@ def test_prepare_broker_request(mock_broker, httpx2_mock, simple_connector: AppC
 @patch("soar_sdk.app_client.is_onprem_broker_rpc_install", return_value=True)
 @patch("soar_sdk.app_client.is_onprem_broker_install", return_value=True)
 def test_prepare_broker_request_rpc(
-    mock_broker, mock_rpc, httpx2_mock, simple_connector: AppClient
+    mock_broker, mock_rpc, respx_mock, simple_connector: AppClient
 ):
     """Test that RPC broker requests use a Bearer token instead of ph-auth-token."""
     simple_connector._broker_ph_auth_token = "broker-token"
     simple_connector._user_hash_key = "hash-key"
 
-    route = httpx2_mock.get(
+    route = respx_mock.get(
         "https://localhost:9999/rest/broker/api_proxy/rest/version"
     ).respond(200, json={"version": "6.4.1"})
     response = simple_connector.get("/rest/version")
@@ -516,13 +516,13 @@ def test_prepare_broker_request_rpc(
 
 @patch("soar_sdk.app_client.is_onprem_broker_install", return_value=True)
 def test_prepare_broker_request_adds_leading_slash(
-    mock_broker, httpx2_mock, simple_connector: AppClient
+    mock_broker, respx_mock, simple_connector: AppClient
 ):
     """Test that broker request preparation adds a leading slash when missing."""
     simple_connector._broker_ph_auth_token = "broker-token"
     simple_connector._user_hash_key = "hash-key"
 
-    route = httpx2_mock.get(
+    route = respx_mock.get(
         "https://localhost:9999/rest/broker/api_proxy/rest/version"
     ).respond(200, json={"ok": True})
     simple_connector.get("rest/version")

@@ -1,6 +1,6 @@
 import pytest
 from httpx2 import RequestError
-from respx import MockResponse
+from httpx2_respx import MockResponse
 
 from soar_sdk.abstract import SOARClient
 from soar_sdk.action_results import ActionOutput
