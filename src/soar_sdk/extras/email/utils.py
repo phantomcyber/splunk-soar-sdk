@@ -1,5 +1,6 @@
 __lazy_modules__ = {
     "bs4",
+    "collections.abc",
     "email.header",
     "hashlib",
     "ipaddress",
@@ -14,6 +15,7 @@ import hashlib
 import ipaddress
 import json
 import re
+from collections.abc import Iterator
 from email.header import decode_header, make_header
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,35 @@ MAGIC_FORMATS = [
 ]
 
 URI_REGEX = r"(?i:https?://)[^\s<>\"']+"
+DEFAULT_MAX_EMAIL_ADDRESS_SCAN_CHARS = 1024 * 1024
+_EMAIL_ADDRESS_PATTERN = re.compile(
+    r'(?P<local>"(?:[^"\\\r\n]|\\[^\r\n]){0,62}"|(?<![\w.%+@-])[A-Z0-9._%+-]{1,64})'
+    r"@(?P<domain>[A-Z0-9.-]{1,255})(?![A-Z0-9.-])",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def validate_email_address_scan_limit(limit: object) -> int:
+    """Return a positive integer scan limit or raise ValueError."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("max_address_scan_chars must be a positive integer")
+    return limit
+
+
+def iter_email_addresses(content: str, limit: int) -> Iterator[tuple[str, str]]:
+    """Yield local parts and domains from the bounded body prefix."""
+    if len(content) > limit:
+        logger.warning("Email address scan stopped after %d characters", limit)
+
+    # Look one character past the limit so a cut-off address cannot be reported.
+    end = min(len(content), limit + 1)
+    for match in _EMAIL_ADDRESS_PATTERN.finditer(content, 0, end):
+        if match.end() > limit:
+            break
+        domain = match["domain"].rstrip(".")
+        prefix, _, suffix = domain.rpartition(".")
+        if prefix and 2 <= len(suffix) <= 63 and suffix.isalpha():
+            yield match["local"], domain
 
 
 def get_file_contains(file_path: str) -> list[str]:
