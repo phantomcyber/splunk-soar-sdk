@@ -238,9 +238,10 @@ class App:
         try:
             return self._handle(raw_input_data, handle)
         finally:
-            # The recorded context error belongs to this invocation only,
-            # including exceptional exits.
+            # Clear invocation state even when the action fails.
             self._es_context_error = None
+            if isinstance(self.soar_client, AppClient):
+                self.soar_client._set_action_context(None, None)
 
     def _handle(self, raw_input_data: str, handle: int | None = None) -> str:
         raw_input = json.loads(raw_input_data)
@@ -316,6 +317,21 @@ class App:
             soar_auth, input_data.asset_id, input_data.container_id
         )
         self.actions_manager.set_soar_client(self.soar_client)
+        if isinstance(self.soar_client, AppClient):
+            # SOAR reuses connector_run_id for polling and connectivity runs.
+            connector_run_id = (
+                input_data.connector_run_id
+                if "connector_run_id" in input_data.model_fields_set
+                and input_data.connector_run_id > 0
+                and input_data.identifier
+                not in {
+                    "on_poll",
+                    "on_es_poll",
+                    "test_connectivity",
+                }
+                else None
+            )
+            self.soar_client._set_action_context(connector_run_id, input_data.action)
         return self.actions_manager.handle(input_data, handle=handle)
 
     @staticmethod
