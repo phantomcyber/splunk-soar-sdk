@@ -1,7 +1,6 @@
 __lazy_modules__ = {
     "json",
     "soar_sdk.abstract",
-    "soar_sdk.apis.utils",
     "soar_sdk.exceptions",
     "soar_sdk.logging",
     "soar_sdk.shims.phantom.json_keys",
@@ -11,7 +10,6 @@ __lazy_modules__ = {
 import json
 from typing import TYPE_CHECKING
 
-from soar_sdk.apis.utils import is_client_authenticated
 from soar_sdk.exceptions import ActionFailure, SoarAPIError
 from soar_sdk.logging import getLogger
 from soar_sdk.shims.phantom.json_keys import json_keys as ph_jsons
@@ -123,7 +121,7 @@ class Container:
             )
             raise ActionFailure(error_msg) from e
 
-        if is_client_authenticated(self.soar_client.client):
+        if self.soar_client._uses_soar_rest_api():
             endpoint = "rest/container"
             try:
                 response = self.soar_client.post(endpoint, json=container)
@@ -170,7 +168,7 @@ class Container:
         Raises:
             SoarAPIError: If the API request fails or the container cannot be deleted.
         """
-        if is_client_authenticated(self.soar_client.client):
+        if self.soar_client._uses_soar_rest_api():
             endpoint = f"rest/container/{container_id}"
             try:
                 self.soar_client.delete(endpoint)
