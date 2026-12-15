@@ -36,6 +36,31 @@ def test_jinja_template_renderer_render_template_success():
         assert result == "<h1>Test Title</h1>"
 
 
+@pytest.mark.parametrize("template_name", ["widget.html", "widget", "widget.jinja"])
+def test_widget_templates_and_includes_autoescape(tmp_path, template_name):
+    (tmp_path / template_name).write_text(
+        '<h1>{{ title }}</h1>{% include "caption" %}', encoding="utf-8"
+    )
+    (tmp_path / "caption").write_text("<p>{{ caption }}</p>", encoding="utf-8")
+    renderer = JinjaTemplateRenderer(str(tmp_path))
+
+    result = renderer.render_template(
+        template_name, {"title": "Sales & Support", "caption": "Size < 10"}
+    )
+
+    assert result == "<h1>Sales &amp; Support</h1><p>Size &lt; 10</p>"
+
+
+def test_widget_template_preserves_explicitly_trusted_html(tmp_path):
+    (tmp_path / "widget").write_text("<div>{{ content|safe }}</div>", encoding="utf-8")
+    renderer = JinjaTemplateRenderer(str(tmp_path))
+
+    assert (
+        renderer.render_template("widget", {"content": "<strong>Ready</strong>"})
+        == "<div><strong>Ready</strong></div>"
+    )
+
+
 def test_pie_chart_template_uses_script_safe_json():
     renderer = JinjaTemplateRenderer(str(SDK_TEMPLATES))
 

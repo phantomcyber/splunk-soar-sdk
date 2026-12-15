@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader
 
 from soar_sdk.paths import SDK_TEMPLATES
 from soar_sdk.views.template_filters import setup_jinja_env
@@ -64,7 +64,7 @@ class JinjaTemplateRenderer(TemplateRenderer):
             loader=FileSystemLoader(template_dirs),
             trim_blocks=True,
             lstrip_blocks=True,
-            autoescape=select_autoescape(["html"]),
+            autoescape=True,
         )
 
         setup_jinja_env(self.env)
