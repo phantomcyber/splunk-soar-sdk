@@ -5,7 +5,7 @@ __lazy_modules__ = {
     "typing",
 }
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from soar_sdk.models.vault_attachment import VaultAttachment
 from soar_sdk.shims.phantom.vault import PhantomVault, VaultBase
@@ -20,6 +20,8 @@ class Vault:
     This class provides methods to interact with the SOAR vault system for
     file storage and retrieval. The vault is used to store files, attachments,
     and other binary data associated with containers and investigations.
+    Uploads include the current app run and action when provided by SOAR.
+    Explicit, non-null upload metadata takes precedence.
 
     Attributes:
         phantom_vault (VaultBase): The underlying vault implementation for
@@ -35,7 +37,23 @@ class Vault:
         Args:
             soar_client (SOARClient): The SOAR client instance for API communication.
         """
+        self._soar_client = soar_client
         self.phantom_vault: VaultBase = PhantomVault(soar_client)
+
+    def _metadata_with_provenance(
+        self, metadata: dict[str, str] | None
+    ) -> dict[str, Any] | None:
+        context = self._soar_client._get_connector_run_context()
+        if context is None:
+            return metadata
+
+        app_run_id, action_name = context
+        upload_metadata: dict[str, Any] = dict(metadata or {})
+        if upload_metadata.get("app_run_id") is None:
+            upload_metadata["app_run_id"] = app_run_id
+        if action_name and upload_metadata.get("action") is None:
+            upload_metadata["action"] = action_name
+        return upload_metadata
 
     def get_vault_tmp_dir(self) -> str:
         """Get the vault temporary directory path.
@@ -87,7 +105,10 @@ class Vault:
             >>> print(f"Created attachment with vault ID: {vault_id}")
         """
         return self.phantom_vault.create_attachment(
-            container_id, file_content, file_name, metadata
+            container_id,
+            file_content,
+            file_name,
+            self._metadata_with_provenance(metadata),
         )
 
     def add_attachment(
@@ -124,7 +145,10 @@ class Vault:
             >>> print(f"Added attachment with vault ID: {vault_id}")
         """
         return self.phantom_vault.add_attachment(
-            container_id, file_location, file_name, metadata
+            container_id,
+            file_location,
+            file_name,
+            self._metadata_with_provenance(metadata),
         )
 
     def get_attachment(

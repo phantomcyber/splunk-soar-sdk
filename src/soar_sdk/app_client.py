@@ -79,6 +79,8 @@ class AppClient(SOARClient[SummaryType]):
         self._message: str = ""
         self.__container_id: int = 0
         self.__asset_id: str = ""
+        self._connector_run_id: int | None = None
+        self._action_name: str | None = None
 
         self._user_hash_key: str = ""
         self._broker_ph_auth_token: str = ""
@@ -110,6 +112,17 @@ class AppClient(SOARClient[SummaryType]):
     def get_asset_id(self) -> str:
         """Return the current Asset ID passed in the Connector Run Action JSON."""
         return self.__asset_id
+
+    def _set_action_context(
+        self, connector_run_id: int | None, action_name: str | None
+    ) -> None:
+        self._connector_run_id = connector_run_id
+        self._action_name = action_name
+
+    def _get_connector_run_context(self) -> tuple[int, str | None] | None:
+        if self._connector_run_id is None:
+            return None
+        return self._connector_run_id, self._action_name
 
     def update_client(
         self, soar_auth: SOARClientAuth, asset_id: str = "", container_id: int = 0

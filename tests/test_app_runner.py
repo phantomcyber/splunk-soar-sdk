@@ -134,6 +134,7 @@ def test_parse_args_with_action_needs_params(
     input_data = json.loads(args.raw_input_data)
     assert input_data["action"] == "test_action"
     assert input_data["identifier"] == "test_action"
+    assert "connector_run_id" not in input_data
     assert input_data["config"]["app_version"] == "1.0.0"
     assert len(input_data["parameters"]) == 1
     assert input_data["parameters"][0]["field1"] == 42
