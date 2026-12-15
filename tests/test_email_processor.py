@@ -561,11 +561,28 @@ def test_update_headers_with_match(
     from requests.structures import CaseInsensitiveDict
 
     processor._external_headers = [
-        CaseInsensitiveDict({"message-id": "<test@example.com>", "extra": "value"})
+        CaseInsensitiveDict({"extra": "unlinked"}),
+        CaseInsensitiveDict(
+            {
+                "message-id": "<test@example.com>",
+                "extra": "value",
+                "Authentication-Results": "connector summary",
+            }
+        ),
     ]
-    headers = CaseInsensitiveDict({"message-id": "<test@example.com>"})
+    headers = CaseInsensitiveDict(
+        {
+            "message-id": ["<test@example.com>", "<archive@example.com>"],
+            "Authentication-Results": ["edge result", "relay result"],
+        }
+    )
     processor._update_headers(headers)
-    assert "extra" in headers
+    assert headers["extra"] == "value"
+    assert headers["message-id"] == ["<test@example.com>", "<archive@example.com>"]
+    assert headers["Authentication-Results"] == ["edge result", "relay result"]
+    headers_without_id = CaseInsensitiveDict({"From": "sender@example.com"})
+    processor._update_headers(headers_without_id)
+    assert dict(headers_without_id) == {"From": "sender@example.com"}
 
 
 def test_get_email_headers_from_part_empty(
@@ -1090,6 +1107,74 @@ Test body content."""
 
     assert ret_val == 1
     assert message == "Email Processed"
+
+
+def test_process_email_keeps_transport_and_inline_headers_separate(
+    mock_context, email_config
+):
+    processor = EmailProcessor(mock_context, email_config)
+    mock_context.soar.container.create.return_value = 123
+    email_id = "a" * 40
+    raw = (
+        "From: sender@example.com\n"
+        "Authentication-Results: edge.example; dkim=none\n"
+        "Received: from relay.example by edge.example\n"
+        "authentication-results: relay.example; dkim=neutral\n"
+        "From: archive@example.com\n"
+        "Message-ID: <outer@example.com>\n"
+        "Content-Type: text/plain; charset=utf-8\n\n"
+        "---------- Forwarded Message ----------\n"
+        "From: correspondent@example.com\n"
+        "Message-ID: <forwarded@example.com>\n"
+        "Authentication-Results: archive.example; dkim=none\n\n"
+        "Weekly report.\n"
+    )
+
+    status, _ = processor.process_email(
+        MagicMock(),
+        raw,
+        email_id,
+        email_config,
+        1234567890.0,
+        email_headers=[
+            {"Message-ID": "<outer@example.com>", "x-label": "original"},
+            {"Message-ID": "<forwarded@example.com>", "x-label": "archive"},
+        ],
+    )
+
+    assert status == 1
+    container = mock_context.soar.container.create.call_args.args[0]
+    artifacts = {
+        artifact["name"]: artifact["cef"] for artifact in container["artifacts"]
+    }
+    transport = artifacts["Email Artifact"]
+    body = artifacts["Inline Email Artifact"]
+    assert transport["headerSource"] == "transport"
+    assert transport["fromEmail"] == "sender@example.com"
+    assert transport["emailHeaders"]["From"] == [
+        "sender@example.com",
+        "archive@example.com",
+    ]
+    assert transport["emailHeaders"]["Authentication-Results"] == [
+        "edge.example; dkim=none",
+        "relay.example; dkim=neutral",
+    ]
+    assert [item["name"] for item in transport["emailHeaderItems"]][:4] == [
+        "From",
+        "Authentication-Results",
+        "Received",
+        "authentication-results",
+    ]
+    assert transport["emailHeaders"]["x-label"] == "original"
+    assert body["headerSource"] == "message_body"
+    assert body["emailId"] == email_id
+    assert body["bodyEmailHeaders"]["From"] == "correspondent@example.com"
+    assert body["bodyEmailHeaderItems"][-1] == {
+        "name": "Authentication-Results",
+        "value": "archive.example; dkim=none",
+    }
+    assert "x-label" not in body["bodyEmailHeaders"]
+    assert {"emailHeaders", "emailHeaderItems", "fromEmail", "toEmail"}.isdisjoint(body)
 
 
 def test_process_email_with_container_id(
@@ -1656,6 +1741,7 @@ def test_handle_mail_object_multipart(
     msg["Message-ID"] = "<multi@example.com>"
 
     text_part = MIMEText("This is the text part", "plain")
+    text_part["From"] = "nested@example.com"
     html_part = MIMEText("<html><body>HTML</body></html>", "html")
 
     msg.attach(text_part)
@@ -1669,6 +1755,9 @@ def test_handle_mail_object_multipart(
         )
 
     assert result == 1
+    headers = [item["cef"] for item in processor._parsed_mail["email_headers"]]
+    assert [item["headerSource"] for item in headers] == ["transport", "mime_part"]
+    assert headers[1]["fromEmail"] == "nested@example.com"
 
 
 def test_handle_save_ingested_with_files(
@@ -2359,10 +2448,11 @@ def test_parse_email_headers_inline_strips_forwarded_message(
     )
 
     assert len(parsed_mail["email_headers"]) == 1
-    cef = parsed_mail["email_headers"][0]["cef"]
-    assert cef["fromEmail"] == "sender@example.com"
-    assert cef["toEmail"] == "recipient@example.com"
-    assert cef["emailHeaders"]["Subject"] == "Forwarded Test"
+    artifact = parsed_mail["email_headers"][0]
+    assert artifact["name"] == "Inline Email Artifact"
+    assert artifact["cef"]["bodyEmailHeaders"]["From"] == "sender@example.com"
+    assert artifact["cef"]["bodyEmailHeaders"]["To"] == "recipient@example.com"
+    assert artifact["cef"]["bodyEmailHeaders"]["Subject"] == "Forwarded Test"
 
 
 def test_add_vault_hashes_old_phantom(

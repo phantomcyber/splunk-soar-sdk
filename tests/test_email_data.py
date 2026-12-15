@@ -24,6 +24,7 @@ from soar_sdk.extras.email.email_data import (
     extract_email_urls,
     extract_rfc5322_email_data,
 )
+from soar_sdk.models.finding import FindingEmail
 
 SIMPLE_EMAIL = """From: sender@example.com
 To: recipient@example.com
@@ -124,6 +125,49 @@ def test_extract_email_headers_raw_headers():
     assert "From" in headers.raw_headers
     assert "To" in headers.raw_headers
     assert "Subject" in headers.raw_headers
+
+
+def test_extract_email_data_preserves_interleaved_header_occurrences():
+    fields = [
+        ("From", "sender@example.com"),
+        ("Authentication-Results", "edge.example; dkim=none"),
+        ("Received", "from relay.example by edge.example"),
+        ("authentication-results", "relay.example; dkim=neutral"),
+        ("DKIM-Signature", "service signature"),
+        ("Received", "from sender.example by relay.example"),
+        ("DKIM-Signature", "archive signature"),
+        ("Subject", "Weekly note"),
+    ]
+    raw = "\r\n".join(f"{name}: {value}" for name, value in fields) + "\r\n\r\nReport."
+
+    data = extract_email_data(raw)
+    serialized = data.to_dict()["headers"]
+
+    assert serialized["header_items"] == [
+        {"name": name, "value": value} for name, value in fields
+    ]
+    assert serialized["raw_headers"]["Authentication-Results"] == [
+        fields[1][1],
+        fields[3][1],
+    ]
+    assert serialized["raw_headers"]["DKIM-Signature"] == [
+        fields[4][1],
+        fields[6][1],
+    ]
+    assert (
+        serialized["raw_headers"]["Received"]
+        == serialized["received"]
+        == [
+            fields[2][1],
+            fields[5][1],
+        ]
+    )
+    assert serialized["raw_headers"]["Subject"] == "Weekly note"
+    assert serialized["from"] == "sender@example.com"
+    assert (
+        FindingEmail(headers=serialized).model_dump(mode="json")["headers"]
+        == serialized
+    )
 
 
 def test_extract_email_body_plain():

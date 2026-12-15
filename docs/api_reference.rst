@@ -432,6 +432,26 @@ Vault API
    :members: create_attachment, add_attachment, get_attachment, delete_attachment
    :show-inheritance:
 
+Email headers
+~~~~~~~~~~~~~
+
+For RFC 5322 messages, ``extract_email_data`` provides ``headers.header_items``
+as an ordered list of ``name`` and ``value`` records. It preserves interleaved
+repeats and the original spelling of header names. ``headers.raw_headers`` groups
+names case-insensitively. Read a list for repeated names and a scalar for
+singletons. Convenience fields such as ``subject`` and ``from_address`` remain
+scalar.
+
+``EmailProcessor`` includes ``emailHeaderItems`` in email artifacts and groups
+repeated values in ``emailHeaders``. Use ``headerSource=transport`` to select
+headers from the outer message, then check which receiving service added the
+authentication result. Headers from nested MIME parts have
+``headerSource=mime_part``.
+
+For excerpts parsed from the message body, read ``bodyEmailHeaders`` or
+``bodyEmailHeaderItems`` on the ``Inline Email Artifact``. These records
+carry ``headerSource=message_body`` and represent message text.
+
 .. _api_ref_data_models_label:
 
 Data Models
