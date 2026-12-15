@@ -9,6 +9,7 @@ __lazy_modules__ = {
     "soar_sdk.apis.attachments",
     "soar_sdk.apis.container",
     "soar_sdk.apis._es_findings",
+    "soar_sdk.apis.utils",
     "soar_sdk.apis.vault",
     "soar_sdk.exceptions",
     "typing",
@@ -34,6 +35,7 @@ from soar_sdk.apis._es_findings import (
 from soar_sdk.apis.artifact import Artifact
 from soar_sdk.apis.attachments import Attachments
 from soar_sdk.apis.container import Container
+from soar_sdk.apis.utils import is_client_authenticated
 from soar_sdk.apis.vault import Vault
 from soar_sdk.exceptions import FindingConfigurationError
 
@@ -112,6 +114,10 @@ class SOARClient(Generic[SummaryType]):
     def get_asset_id(self) -> str:
         """Return the current Asset ID passed in the Connector Run Action JSON."""
         pass
+
+    def _uses_soar_rest_api(self) -> bool:
+        """Whether container and artifact operations should call the SOAR REST API."""
+        return is_client_authenticated(self.client)
 
     def _get_es_finding_context(self) -> tuple[str, str | SecretStr] | None:
         """Resolve the current execution's ES server URL and token, or classic mode.
