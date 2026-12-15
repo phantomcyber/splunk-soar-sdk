@@ -11,6 +11,7 @@ __lazy_modules__ = {
     "soar_sdk.action_results",
     "soar_sdk.apis._es_findings",
     "soar_sdk.app",
+    "soar_sdk.asset_state",
     "soar_sdk.exceptions",
     "soar_sdk.decorators._es_poll_attachments",
     "soar_sdk.decorators._es_poll_preparation",
@@ -51,6 +52,17 @@ from soar_sdk.params import OnESPollParams
 
 if TYPE_CHECKING:
     from soar_sdk.app import App
+    from soar_sdk.asset_state import AssetStateType
+
+
+_RECORD_REJECTION_STATUSES = {400, 413, 422}
+
+
+def _is_record_rejection(outcome: dict[str, Any]) -> bool:
+    status = outcome.get("status_code")
+    return outcome.get("error_code") == "validation" and (
+        status is None or (type(status) is int and status in _RECORD_REJECTION_STATUSES)
+    )
 
 
 def _poll_error_details(stage: str, error: Exception) -> dict[str, str | int]:
@@ -127,10 +139,18 @@ def _create_poll_findings(
     """
 
     def create(indexes: list[int]) -> list[dict[str, Any]]:
-        return soar.create_findings_bulk(
+        rows = soar.create_findings_bulk(
             [payloads[index] for index in indexes],
             idempotency_keys=[idempotency_keys[index] for index in indexes],
         )["results"]
+        if len(rows) != len(indexes) or any(
+            type(row["index"]) is not int
+            or row["index"] != index
+            or type(row["success"]) is not bool
+            for index, row in enumerate(rows)
+        ):
+            raise FindingAPIError("Unconfirmed ES finding outcomes.")
+        return rows
 
     # Gateway 502/504 rows are unknown outcomes (the write may have run). They are
     # kept for final reporting only; retry eligibility follows the latest attempt.
@@ -184,10 +204,12 @@ def _run_direct_es_poll(
 ) -> bool:
     """Consume findings, report each outcome, and never create SOAR containers."""
     results: list[dict[str, Any]] = []
-    batch: list[tuple[int, Any]] = []
+    batch: list[tuple[int, Any, AssetStateType | None]] = []
     ingest = app._es_ingest_config
     state = app.asset._ingest_state
     polling_failed = False
+    checkpoint_blocked = False
+    retry_checkpoint: AssetStateType | None = None
     polling_errors: list[dict[str, str | int]] = []
     stage = "state_begin"
     count = 0
@@ -213,16 +235,16 @@ def _run_direct_es_poll(
             len(batch),
         )
 
-    def flush() -> None:
-        nonlocal attachment_count, stage
+    def flush() -> bool:
+        nonlocal attachment_count, checkpoint_blocked, retry_checkpoint, stage
         if not batch:
-            return
+            return True
         stage = "prepare_findings"
         start = len(results)
         payloads = []
         indexes = []
         findings = []
-        for index, item in batch:
+        for index, item, _ in batch:
             message = None
             payload = None
             if not isinstance(item, Finding):
@@ -278,33 +300,43 @@ def _run_direct_es_poll(
             stage = "associate_attachments"
             _queue_poll_attachment_links(soar, batch_results)
             results.extend(batch_results)
-        batch.clear()
-        attachment_count = 0
-        # Source messages have been processed even when ES rejects their findings.
-        # Persist their staged cursors so a poison message cannot block later mail.
-        if state is not None:
-            stage = "state_commit"
-            state.commit()
-            stage = "state_begin"
-            state.begin_transaction()
+        first_failure = None
         for outcome in results[start:]:
             if not outcome["success"]:
+                index = outcome["index"]
+                if _is_record_rejection(outcome):
+                    outcome["disposition"] = "rejected"
+                else:
+                    first_failure = (
+                        index if first_failure is None else min(first_failure, index)
+                    )
                 getLogger().warning(
-                    "ES polling skipped finding at index %s (error_code=%s, "
-                    "status_code=%s, transport_reason=%s); "
-                    "continuing without replay after checkpoint.",
-                    outcome["index"],
+                    "ES polling %s finding at index %s "
+                    "(error_code=%s, status_code=%s, transport_reason=%s)",
+                    "rejected" if "disposition" in outcome else "could not confirm",
+                    index,
                     outcome.get("error_code"),
                     outcome.get("status_code"),
                     outcome.get("transport_reason"),
                 )
 
+        if first_failure is not None:
+            checkpoint_blocked = True
+            if prefix := first_failure - batch[0][0]:
+                retry_checkpoint = batch[prefix - 1][2]
+        elif state is not None:
+            stage = "state_commit"
+            state.commit()
+            stage = "state_begin"
+            state.begin_transaction()
+        batch.clear()
+        attachment_count = 0
+        return not checkpoint_blocked
+
     try:
         if state is not None:
             state.begin_transaction()
         while not params.container_count or count < params.container_count:
-            stage = "state_read"
-            checkpoint = deepcopy(state.get_all()) if state is not None else {}
             try:
                 stage = "poll"
                 item = (
@@ -316,24 +348,26 @@ def _run_direct_es_poll(
                 break
             stage = "read_finding"
             file_count = len(item.attachments or []) if isinstance(item, Finding) else 0
+            stage = "state_read"
+            checkpoint = deepcopy(state.get_all()) if state is not None else None
             if batch and attachment_count + file_count > 20:
-                # Reading the next finding can advance its source cursor. Commit
-                # only the previous batch, then restore the lookahead's state.
-                if state is not None:
-                    stage = "state_read"
-                    next_state = state.get_all()
+                # Exclude the lookahead from the previous batch's checkpoint.
+                previous = batch[-1][2]
+                if state is not None and previous is not None:
+                    stage = "state_restore"
+                    state.put_all(previous)
+                if not flush():
+                    break
+                if state is not None and checkpoint is not None:
                     stage = "state_restore"
                     state.put_all(checkpoint)
-                flush()
-                if state is not None:
-                    stage = "state_restore"
-                    state.put_all(next_state)
-            batch.append((count, item))
+            batch.append((count, item, checkpoint))
             attachment_count += file_count
             count += 1
-            if len(batch) == soar.MAX_BULK_FINDINGS:
-                flush()
-        flush()
+            if len(batch) == soar.MAX_BULK_FINDINGS and not flush():
+                break
+        if not checkpoint_blocked:
+            flush()
     except Exception as error:
         # Handler exceptions can contain credentials or message contents.
         polling_failed = True
@@ -354,11 +388,13 @@ def _run_direct_es_poll(
             record_error("generator_close", error)
         if state is not None and state.in_transaction:
             try:
-                if polling_failed:
+                if polling_failed or (checkpoint_blocked and retry_checkpoint is None):
                     stage = "state_rollback"
                     state.rollback()
                 else:
-                    # Save trailing source progress, including skipped messages.
+                    if retry_checkpoint is not None:
+                        stage = "state_restore"
+                        state.put_all(retry_checkpoint)
                     stage = "state_commit"
                     state.commit()
             except Exception as error:
@@ -392,6 +428,11 @@ def _run_direct_es_poll(
         else "success"
     )
     message = f"ES polling {status}: {created} created, {failed} failed."
+    rejected = sum(row.get("disposition") == "rejected" for row in results)
+    if rejected:
+        message += f" {rejected} finding(s) were rejected."
+    if checkpoint_blocked:
+        message += " The next poll will resume from the last confirmed checkpoint."
     if polling_errors:
         first = polling_errors[0]
         message += f" stage={first['stage']} error_type={first['error_type']}"
@@ -418,6 +459,7 @@ def _run_direct_es_poll(
             "attachments_failed": upload_failed,
             "links_queued": links_queued,
             "links_failed": links_failed,
+            **({"rejected": rejected} if rejected else {}),
             **({"polling_errors": polling_errors} if polling_errors else {}),
         }
     )

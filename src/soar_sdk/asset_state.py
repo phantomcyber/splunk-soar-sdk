@@ -1,6 +1,7 @@
 __lazy_modules__ = {
     "collections.abc",
     "contextlib",
+    "copy",
     "json",
     "soar_sdk.logging",
     "soar_sdk.shims.phantom.base_connector",
@@ -12,6 +13,7 @@ __lazy_modules__ = {
 import json
 from collections.abc import Iterator, MutableMapping
 from contextlib import suppress
+from copy import deepcopy
 from typing import Any
 
 from soar_sdk.logging import getLogger
@@ -63,7 +65,7 @@ class AssetState(MutableMapping[AssetStateKeyType, AssetStateValueType]):
         """Begin a transaction. Writes are buffered until commit() is called."""
         if self.in_transaction:
             raise RuntimeError("Transaction already active")
-        self._transaction_buffer = self.get_all()
+        self._transaction_buffer = deepcopy(self.get_all())
 
     def commit(self) -> None:
         """Flush buffered writes to the backend."""
