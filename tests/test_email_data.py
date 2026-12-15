@@ -1,6 +1,6 @@
 import email
 import warnings
-from email.message import Message
+from email.message import EmailMessage, Message
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,7 +11,6 @@ from soar_sdk.extras.email.email_data import (
     EmailData,
     EmailHeaders,
     _decode_header_value,
-    _decode_payload,
     _extract_msg_email_data,
     _extract_urls_from_content,
     _walk_mime_parts,
@@ -24,6 +23,7 @@ from soar_sdk.extras.email.email_data import (
     extract_email_urls,
     extract_rfc5322_email_data,
 )
+from soar_sdk.extras.email.utils import decode_mime_text, sanitize_attachment_name
 
 SIMPLE_EMAIL = """From: sender@example.com
 To: recipient@example.com
@@ -202,6 +202,41 @@ def test_extract_email_attachments_empty():
     attachments = extract_email_attachments(mail)
 
     assert len(attachments) == 0
+
+
+def test_extract_email_data_preserves_8bit_body_bytes_for_charset_decoding():
+    raw = (
+        b"Content-Type: text/plain; charset=iso-8859-1\r\n"
+        b"Content-Transfer-Encoding: 8bit\r\n\r\nCaf\xe9\r\n"
+    )
+    data = extract_email_data(raw)
+
+    assert data.body.plain_text == "Café\r\n"
+    assert data.attachments == []
+
+
+def test_extract_email_data_routes_named_text_without_disposition_to_attachments():
+    message = EmailMessage()
+    message.set_content("Attached notes", charset="utf-8")
+    message.set_param("name", "notes\u2067.txt")
+    data = extract_email_data(message.as_bytes(), include_attachment_content=True)
+
+    assert data.body.plain_text is None
+    assert len(data.attachments) == 1
+    assert data.attachments[0].filename == "notes.txt"
+    assert data.attachments[0].content == b"Attached notes\n"
+
+
+def test_extract_email_data_classifies_single_part_binary():
+    message = EmailMessage()
+    binary = b"\x00\xff"
+    message.set_content(binary, maintype="application", subtype="octet-stream")
+    data = extract_email_data(message.as_bytes(), include_attachment_content=True)
+
+    assert data.body.plain_text is None
+    assert len(data.attachments) == 1
+    assert data.attachments[0].filename == "unnamed_attachment"
+    assert data.attachments[0].content == binary
 
 
 def test_extract_email_data():
@@ -495,22 +530,28 @@ def test_decode_header_value_none():
     assert _decode_header_value("") is None
 
 
-def test_decode_payload_unicode_dammit_exception():
-    """Test _decode_payload falls back when UnicodeDammit fails."""
-    with patch(
-        "soar_sdk.extras.email.email_data.UnicodeDammit", side_effect=Exception("fail")
-    ):
-        result = _decode_payload(b"test content", "utf-8")
-        assert result == "test content"
+def test_decode_mime_text_uses_declared_charset():
+    assert decode_mime_text("café".encode("utf-16le"), "utf-16le") == "café"
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("Reports/April\x00.txt", "Reports_April.txt"),
+        ("\u200b", "unnamed_attachment"),
+        ("name." + "a" * 260, "name." + "a" * 250),
+    ],
+)
+def test_sanitize_attachment_display_name(filename, expected):
+    assert sanitize_attachment_name(filename, "unnamed_attachment") == expected
 
 
 def test_decode_payload_all_exceptions():
-    """Test _decode_payload uses replace on all failures."""
+    """Test MIME text uses replacement decoding when no decoder is available."""
     with patch(
-        "soar_sdk.extras.email.email_data.UnicodeDammit", side_effect=Exception("fail")
+        "soar_sdk.extras.email.utils.UnicodeDammit", side_effect=Exception("fail")
     ):
-        result = _decode_payload(b"\xff\xfe invalid", "invalid-charset")
-        assert isinstance(result, str)
+        assert decode_mime_text(b"\xff text", "invalid-charset") == "� text"
 
 
 def test_extract_urls_from_content_exception():

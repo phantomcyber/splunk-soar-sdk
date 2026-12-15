@@ -1,6 +1,7 @@
 __lazy_modules__ = {
     "bs4",
     "email.header",
+    "email.message",
     "hashlib",
     "ipaddress",
     "json",
@@ -8,13 +9,16 @@ __lazy_modules__ = {
     "re",
     "soar_sdk.logging",
     "typing",
+    "unicodedata",
 }
 
 import hashlib
 import ipaddress
 import json
 import re
+import unicodedata
 from email.header import decode_header, make_header
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +49,61 @@ MAGIC_FORMATS = [
 URI_REGEX = r"(?i:https?://)[^\s<>\"']+"
 
 
-def get_file_contains(file_path: str) -> list[str]:
+def is_email_body(part: Message) -> bool:
+    """Identify text bodies from MIME type, disposition, and filename metadata."""
+    if part.get_content_type() not in {"text/plain", "text/html"}:
+        return False
+    disposition = part.get_content_disposition()
+    return disposition == "inline" or (
+        disposition is None and part.get_filename() is None
+    )
+
+
+def decode_mime_text(payload: bytes, charset: str | None) -> str:
+    """Decode transfer-decoded text using its MIME charset or a best-effort fallback."""
+    if charset:
+        try:
+            return payload.decode(charset)
+        except (LookupError, UnicodeError):
+            pass
+    try:
+        detected = UnicodeDammit(payload).unicode_markup
+    except Exception:
+        detected = None
+    return (
+        detected if detected is not None else payload.decode("utf-8", errors="replace")
+    )
+
+
+def without_format_controls(value: str) -> str:
+    """Remove invisible Unicode format controls from a display value."""
+    return "".join(char for char in value if unicodedata.category(char) != "Cf")
+
+
+def sanitize_attachment_name(name: str, fallback: str) -> str:
+    """Create a display filename with a portable 255-byte UTF-8 bound."""
+    cleaned = "".join(
+        "_" if char in "/\\" else char
+        for char in without_format_controls(name)
+        if unicodedata.category(char) not in {"Cc", "Cs"}
+    ).strip(" .")
+    if not cleaned:
+        return fallback
+
+    extension = Path(cleaned).suffix
+    extension_bytes = extension.encode("utf-8")
+    if len(extension_bytes) >= 255:
+        return cleaned.encode("utf-8")[:255].decode("utf-8", errors="ignore")
+    stem = cleaned.removesuffix(extension)
+    return (
+        stem.encode("utf-8")[: 255 - len(extension_bytes)].decode(
+            "utf-8", errors="ignore"
+        )
+        + extension
+    )
+
+
+def get_file_contains(file_path: str, *, file_name: str | None = None) -> list[str]:
     """Get file type contains based on extension and magic bytes."""
     try:
         import magic  # type: ignore[import-not-found]
@@ -56,7 +114,7 @@ def get_file_contains(file_path: str) -> list[str]:
         return []
 
     contains = []
-    ext = Path(file_path).suffix
+    ext = Path(file_name or file_path).suffix
     contains.extend(FILE_EXTENSIONS.get(ext, []))
 
     try:
