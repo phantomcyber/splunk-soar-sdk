@@ -14,8 +14,8 @@ from collections.abc import Generator
 
 import httpx2
 
-from soar_sdk.auth.client import SOARAssetOAuthClient
-from soar_sdk.auth.models import OAuthToken
+from soar_sdk.auth.client import ConfigurationChangedError, SOARAssetOAuthClient
+from soar_sdk.auth.models import OAuthGrantType, OAuthToken
 
 
 class BasicAuth(httpx2.Auth):
@@ -88,6 +88,10 @@ class OAuthBearerAuth(httpx2.Auth):
         request: httpx2.Request,
     ) -> Generator[httpx2.Request, httpx2.Response]:
         """Handle authentication flow for a request."""
+        if self._oauth_client.config.grant_type == OAuthGrantType.CLIENT_CREDENTIALS:
+            yield from self._client_credentials_auth_flow(request)
+            return
+
         if self._token is None or self._token.is_expired():
             self._token = self._oauth_client.get_valid_token(
                 auto_refresh=self._auto_refresh
@@ -104,3 +108,34 @@ class OAuthBearerAuth(httpx2.Auth):
             self._token = self._oauth_client.refresh_token(self._token.refresh_token)
             request.headers["Authorization"] = f"Bearer {self._token.access_token}"
             yield request
+
+    def _client_credentials_auth_flow(
+        self, request: httpx2.Request
+    ) -> Generator[httpx2.Request, httpx2.Response]:
+        try:
+            token = self._oauth_client.get_stored_token()
+        except ConfigurationChangedError:
+            token = None
+        if token is None or token.is_expired():
+            token = self._oauth_client.fetch_token_with_client_credentials()
+
+        # Inspect before sending so a transport reading a stream cannot make it
+        # appear to have been buffered by the caller.
+        try:
+            body = request.content
+        except httpx2.RequestNotRead:
+            body = None
+
+        request.headers["Authorization"] = f"Bearer {token.access_token}"
+        response = yield request
+        if response.status_code == 401 and self._auto_refresh and body is not None:
+            token = self._oauth_client.fetch_token_with_client_credentials()
+            replay = httpx2.Request(
+                request.method,
+                request.url,
+                headers=request.headers,
+                content=body,
+                extensions=request.extensions,
+            )
+            replay.headers["Authorization"] = f"Bearer {token.access_token}"
+            yield replay
