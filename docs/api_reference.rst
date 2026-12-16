@@ -235,6 +235,13 @@ SOARClient
 
 The ``SOARClient`` class is an app's gateway to the Splunk SOAR platform APIs. It provides methods for creating and manipulating platform objects such as containers, artifacts, and vault items.
 
+An action that accepts the injected ``soar: SOARClient`` argument can call
+:meth:`~soar_sdk.abstract.SOARClient.get_executing_playbook_id` to read the
+originating playbook's numeric definition ID. The ID stays the same across runs
+of that playbook, including when an analyst starts the playbook manually.
+The method returns ``None`` for a directly invoked action or when the SOAR
+runtime or Automation Broker does not supply the metadata.
+
 .. autoclass:: soar_sdk.abstract.SOARClient
    :show-inheritance:
 

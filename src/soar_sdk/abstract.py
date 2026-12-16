@@ -108,6 +108,14 @@ class SOARClient(Generic[SummaryType]):
         """Return the current Container ID passed in the Connector Run Action JSON."""
         pass
 
+    def get_executing_playbook_id(self) -> int | None:
+        """Return the definition ID of the playbook that invoked the current action.
+
+        Return None when there is no originating playbook or the runtime does
+        not provide its ID.
+        """
+        return None
+
     @abstractmethod
     def get_asset_id(self) -> str:
         """Return the current Asset ID passed in the Connector Run Action JSON."""

@@ -2,8 +2,10 @@ import ctypes
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from threading import Barrier
 from unittest import mock
 
 import pytest
@@ -113,6 +115,77 @@ def test_handle(example_app: App, simple_action_input: InputSpecification):
     # Ensure that the encrypted asset configs get decrypted correctly
     assert example_app._raw_asset_config.get("client_id") == "test_client_id"
     assert example_app._raw_asset_config.get("client_secret") == "test_client_secret"
+
+
+def test_actions_receive_the_originating_playbook_id(
+    example_app: App, simple_action_input: InputSpecification
+) -> None:
+    seen_ids: list[int | None] = []
+
+    @example_app.action()
+    def read_playbook_id(params: Params, soar: SOARClient) -> ActionOutput:
+        seen_ids.append(soar.get_executing_playbook_id())
+        return ActionOutput()
+
+    payload = simple_action_input.model_dump(mode="json", exclude={"playbook_id"})
+    payload["identifier"] = "read_playbook_id"
+    for execution in (
+        {"action_run_id": 101, "playbook_id": 42},
+        {"action_run_id": 102, "playbook_id": 42},
+        {"action_run_id": 103, "playbook_id": 87},
+        {"action_run_id": 104, "playbook_id": None},
+        {"action_run_id": 105},
+    ):
+        example_app.handle(json.dumps(payload | execution))
+        assert example_app.soar_client.get_executing_playbook_id() is None
+
+    assert seen_ids == [42, 42, 87, None, None]
+
+
+def test_overlapping_actions_keep_their_playbook_ids(
+    example_app: App, simple_action_input: InputSpecification
+) -> None:
+    ready = Barrier(2, timeout=5)
+
+    def read_playbook_id(
+        input_data: InputSpecification, handle: int | None = None
+    ) -> str:
+        ready.wait()
+        playbook_id = example_app.soar_client.get_executing_playbook_id()
+        ready.wait()
+        return json.dumps(playbook_id)
+
+    payload = simple_action_input.model_dump(mode="json")
+    with (
+        mock.patch.object(example_app.soar_client, "update_client"),
+        mock.patch.object(example_app.actions_manager, "handle", read_playbook_id),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(
+            example_app.handle, json.dumps(payload | {"playbook_id": 42})
+        )
+        second = executor.submit(
+            example_app.handle, json.dumps(payload | {"playbook_id": 87})
+        )
+        assert (first.result(), second.result()) == ("42", "87")
+
+
+def test_playbook_id_is_cleared_when_dispatch_raises(
+    example_app: App, simple_app: App, simple_action_input: InputSpecification
+) -> None:
+    def fail_action(input_data: InputSpecification, handle: int | None = None) -> str:
+        assert example_app.soar_client.get_executing_playbook_id() == 42
+        assert simple_app.soar_client.get_executing_playbook_id() is None
+        raise RuntimeError("dispatch failed")
+
+    simple_action_input.playbook_id = 42
+    with (
+        mock.patch.object(example_app.actions_manager, "handle", fail_action),
+        pytest.raises(RuntimeError, match="dispatch failed"),
+    ):
+        example_app.handle(simple_action_input.model_dump_json())
+
+    assert example_app.soar_client.get_executing_playbook_id() is None
 
 
 def test_handle_decrypts_sensitive_aliased_asset_field(

@@ -1,5 +1,6 @@
 __lazy_modules__ = {
     "collections.abc",
+    "contextvars",
     "dataclasses",
     "httpx2",
     "soar_sdk.abstract",
@@ -12,6 +13,7 @@ __lazy_modules__ = {
 }
 
 from collections.abc import AsyncIterable, Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +32,11 @@ from soar_sdk.shims.phantom.install_info import (
 
 if TYPE_CHECKING:
     pass
+
+
+_executing_playbook: ContextVar[tuple[SOARClient, int | None] | None] = ContextVar(
+    "_executing_playbook", default=None
+)
 
 
 @dataclass
@@ -106,6 +113,13 @@ class AppClient(SOARClient[SummaryType]):
     def get_executing_container_id(self) -> int:
         """Return the current Container ID passed in the Connector Run Action JSON."""
         return self.__container_id
+
+    def get_executing_playbook_id(self) -> int | None:
+        """Return the playbook definition ID for this client's current action."""
+        execution = _executing_playbook.get()
+        if execution is not None and execution[0] is self:
+            return execution[1]
+        return None
 
     def get_asset_id(self) -> str:
         """Return the current Asset ID passed in the Connector Run Action JSON."""

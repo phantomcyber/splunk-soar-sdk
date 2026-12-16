@@ -48,7 +48,7 @@ from soar_sdk.abstract import SOARClient, SOARClientAuth
 from soar_sdk.action_results import ActionOutput, ActionResult
 from soar_sdk.actions_manager import ActionsManager
 from soar_sdk.app_cli_runner import AppCliRunner
-from soar_sdk.app_client import AppClient
+from soar_sdk.app_client import AppClient, _executing_playbook
 from soar_sdk.asset import BaseAsset
 from soar_sdk.asset_state import AssetState
 from soar_sdk.compat import (
@@ -316,7 +316,11 @@ class App:
             soar_auth, input_data.asset_id, input_data.container_id
         )
         self.actions_manager.set_soar_client(self.soar_client)
-        return self.actions_manager.handle(input_data, handle=handle)
+        token = _executing_playbook.set((self.soar_client, input_data.playbook_id))
+        try:
+            return self.actions_manager.handle(input_data, handle=handle)
+        finally:
+            _executing_playbook.reset(token)
 
     @staticmethod
     def create_soar_client_auth_object(

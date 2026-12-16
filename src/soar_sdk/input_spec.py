@@ -154,6 +154,7 @@ class InputSpecification(BaseModel):
     environment_variables: dict[str, EnvironmentVariable] = Field(default_factory=dict)
     identifier: str
     parameters: list[ActionParameter] = Field(default_factory=list)
+    playbook_id: int | None = Field(default=None, gt=0, strict=True)
     user_session_token: str = ""
     soar_auth: SoarAuth | None = None
     user_hash_key: str = ""

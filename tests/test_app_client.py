@@ -80,6 +80,12 @@ def soar_client() -> ConcreteSOARClient:
     return ConcreteSOARClient()
 
 
+def test_custom_client_defaults_to_no_executing_playbook(
+    soar_client: ConcreteSOARClient,
+) -> None:
+    assert soar_client.get_executing_playbook_id() is None
+
+
 def test_off_platform_tls_verification_defaults_to_enabled():
     with patch.dict(sys.modules, {"phantom_common": None}):
         shim = runpy.run_path(str(Path(install_info.__file__)))
