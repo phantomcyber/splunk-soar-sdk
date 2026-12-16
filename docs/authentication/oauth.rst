@@ -32,6 +32,37 @@ The simplest flow for service accounts:
 
     token = flow.get_token()
 
+Use the HTTPX2 factory to attach the bearer token and renew it when the API
+rejects it:
+
+.. code-block:: python
+
+    from soar_sdk.auth import OAuthGrantType, create_oauth_client
+
+    with create_oauth_client(
+        asset,
+        grant_type=OAuthGrantType.CLIENT_CREDENTIALS,
+        token_endpoint=asset.token_url,
+        verify=asset.verify_server_cert,
+    ) as client:
+        response = client.post("https://api.example.com/resource", json={"query": "example"})
+
+The factory uses the same TLS verification policy for token and resource requests
+in client-credentials mode. If you build the resource client separately, pass
+``grant_type`` and the token endpoint's ``verify`` policy to ``create_oauth_auth``.
+
+The handler obtains a token before sending a request when the asset has no valid
+cached token. On a ``401``, it obtains a fresh token with the client credentials,
+saves it in the asset's auth state, and retries the request once. For request
+bodies that are still streaming, the handler returns the original ``401``.
+Set ``auto_refresh=False`` to disable renewal and replay after a ``401``. Initial
+token acquisition still takes place when needed.
+
+To validate the configured credentials in Test Connectivity, explicitly call
+``SOARAssetOAuthClient.fetch_token_with_client_credentials()`` or call
+``flow.authenticate()`` on a configured ``ClientCredentialsFlow`` to obtain a
+fresh token.
+
 Authorization Code Flow
 -----------------------
 

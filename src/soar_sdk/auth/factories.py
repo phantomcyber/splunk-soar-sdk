@@ -10,6 +10,7 @@ __lazy_modules__ = {
     "soar_sdk.auth.httpx_auth",
     "soar_sdk.auth.models",
     "soar_sdk.webhooks.models",
+    "ssl",
     "typing",
 }
 
@@ -23,10 +24,11 @@ import httpx2
 
 from soar_sdk.auth.client import SOARAssetOAuthClient
 from soar_sdk.auth.httpx_auth import OAuthBearerAuth
-from soar_sdk.auth.models import OAuthConfig
+from soar_sdk.auth.models import OAuthConfig, OAuthGrantType
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from ssl import SSLContext
 
     from soar_sdk.asset import BaseAsset
     from soar_sdk.webhooks.models import WebhookRequest, WebhookResponse
@@ -39,9 +41,11 @@ def create_oauth_auth(
     client_secret: str | None = None,
     token_endpoint: str | None = None,
     scope: list[str] | None = None,
+    grant_type: OAuthGrantType = OAuthGrantType.AUTHORIZATION_CODE,
     auto_refresh: bool = True,
+    verify: bool | str | SSLContext = True,
 ) -> OAuthBearerAuth:
-    """Create an OAuthBearerAuth from an asset with defaults."""
+    """Create asset-backed bearer auth with a TLS policy for token requests."""
     resolved_client_id = client_id or getattr(asset, "client_id", None)
     if not resolved_client_id:
         msg = "client_id must be provided or available as asset.client_id"
@@ -69,8 +73,9 @@ def create_oauth_auth(
         client_secret=client_secret or getattr(asset, "client_secret", None),
         token_endpoint=resolved_token_endpoint,
         scope=resolved_scope,
+        grant_type=grant_type,
     )
-    oauth_client = SOARAssetOAuthClient(config, asset.auth_state)
+    oauth_client = SOARAssetOAuthClient(config, asset.auth_state, verify_ssl=verify)
     return OAuthBearerAuth(oauth_client, auto_refresh=auto_refresh)
 
 
@@ -82,20 +87,26 @@ def create_oauth_client(
     client_secret: str | None = None,
     token_endpoint: str | None = None,
     scope: list[str] | None = None,
+    grant_type: OAuthGrantType = OAuthGrantType.AUTHORIZATION_CODE,
     auto_refresh: bool = True,
     timeout: float = 30.0,
+    verify: bool | str | SSLContext = True,
     **httpx_kwargs: Any,  # noqa: ANN401
 ) -> Iterator[httpx2.Client]:
-    """Create an httpx2.Client with OAuth authentication from an asset."""
+    """Create an OAuth HTTPX2 client that shares TLS policy for client-credentials requests."""
     auth = create_oauth_auth(
         asset,
         client_id=client_id,
         client_secret=client_secret,
         token_endpoint=token_endpoint,
         scope=scope,
+        grant_type=grant_type,
         auto_refresh=auto_refresh,
+        verify=verify if grant_type == OAuthGrantType.CLIENT_CREDENTIALS else True,
     )
-    with httpx2.Client(auth=auth, timeout=timeout, **httpx_kwargs) as client:
+    with httpx2.Client(
+        auth=auth, timeout=timeout, verify=verify, **httpx_kwargs
+    ) as client:
         yield client
 
 
