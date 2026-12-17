@@ -145,7 +145,9 @@ class ActionDecorator:
             except ActionFailure as e:
                 e.set_action_name(action_name)
                 return self.app._adapt_action_result(
-                    ActionResult(status=False, message=str(e)),
+                    ActionResult(
+                        status=False, message=str(e), param=action_params.model_dump()
+                    ),
                     self.app.actions_manager,
                 )
             except Exception as e:
