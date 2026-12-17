@@ -421,7 +421,11 @@ class OnESPollDecorator:
                         if ingest_state is not None and ingest_state.in_transaction:
                             ingest_state.rollback()
                         return self.app._adapt_action_result(
-                            ActionResult(status=False, message=str(e)),
+                            ActionResult(
+                                status=False,
+                                message=str(e),
+                                param=action_params._to_action_result_params(),
+                            ),
                             self.app.actions_manager,
                         )
                     except Exception as e:

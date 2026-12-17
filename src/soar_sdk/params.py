@@ -29,6 +29,7 @@ remove_when_soar_newer_than(
 )
 
 MAX_COUNT_VALUE = 4294967295
+_REDACTED_ACTION_PARAMETER = "********"
 
 
 def Param(
@@ -132,6 +133,35 @@ class Params(BaseModel):
     It can contain strings, booleans, or numbers -- no lists or dictionaries.
     Params fields can be optional if desired, or optionally have a default value, CEF type, and other metadata defined in :func:`soar_sdk.params.Param`.
     """
+
+    def _to_action_result_params(self) -> dict[str, Any]:
+        """Serialize result parameters with sensitive values masked."""
+        sensitive_fields = {
+            name: field
+            for name, field in type(self).model_fields.items()
+            if parse_json_schema_extra(field.json_schema_extra).get("sensitive")
+        }
+        if not sensitive_fields:
+            return self.model_dump(by_alias=True)
+
+        redacted = self.model_copy(
+            update={
+                name: _REDACTED_ACTION_PARAMETER
+                for name in sensitive_fields
+                if getattr(self, name, None) is not None
+            }
+        )
+        # An alias and a field name can both be present when extras are allowed.
+        if extra := redacted.model_extra:
+            sensitive_keys = {
+                key
+                for name, field in sensitive_fields.items()
+                for key in (name, field.alias, field.serialization_alias)
+                if key is not None
+            }
+            for key in extra.keys() & sensitive_keys:
+                extra[key] = _REDACTED_ACTION_PARAMETER
+        return redacted.model_dump(by_alias=True)
 
     @model_validator(mode="before")
     @classmethod

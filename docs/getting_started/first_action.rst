@@ -110,7 +110,10 @@ The Action Result
         return ActionOutput()
 
 Each successful action run must return at least one action result.
-Actions can fail gracefully by raising an :class:`~soar_sdk.exceptions.ActionFailure` exception. Other exceptions will be treated as unexpected errors.
+Actions can fail gracefully by raising an :class:`~soar_sdk.exceptions.ActionFailure`
+exception. When the SDK handles that exception, the failed action result includes
+the validated action parameters. Other exceptions will be treated as unexpected
+errors.
 
 The given example action simply returns the :class:`~soar_sdk.action_results.ActionOutput` base class, as it does not yet generate any results.
 
