@@ -252,6 +252,42 @@ Actions can be registered one of two ways:
 
 The two methods are functionally equivalent. The decorator method is often more convenient for simple actions, while the registration method may be preferable for larger apps where actions are defined in separate modules. Apps may use either or both methods to register their actions.
 
+Native Maps
+^^^^^^^^^^^
+
+Use :class:`~soar_sdk.meta.actions.ActionMap` with ``render_as="map"`` to show action
+results in SOAR's native map widget. Map the lowercase labels ``latitude`` and
+``longitude`` to the coordinate datapaths. Map ``name`` to a pin title, such as
+an input IP address, and add display labels for the pin details. Import
+``ActionMap`` from ``soar_sdk.meta.actions`` alongside your action models.
+
+.. literalinclude:: ../../tests/example_app/src/app.py
+    :language: python
+    :start-at: class GeolocateIPParams(Params):
+    :end-before: # Register a native map for a nested output.
+
+Use the exact datapath spelling published in the manifest, including aliases
+and wildcard segments. Each datapath can have one map label. The map settings
+add ``map_info`` to the corresponding output entries and leave the result
+payload unchanged. SOAR reads numeric and string coordinates.
+
+``App.register_action()`` accepts the same arguments. In the example below,
+the output field ``loc`` contains ``lat`` and ``lon`` fields with the published
+aliases ``latitude`` and ``longitude``. SOAR supplies default widget settings
+when ``title``, ``width``, or ``height`` is omitted.
+
+.. literalinclude:: ../../tests/example_app/src/app.py
+    :language: python
+    :start-after: # Register a native map for a nested output.
+    :end-before: from .actions.reverse_string import render_reverse_string_view
+
+To check the widget in SOAR, install the example app on an instance with a
+valid Google Maps JavaScript API key configured and access to Google Maps
+from the browser. Run ``geolocate ip`` with ``203.0.113.10`` and open the
+``IP Geolocation`` widget. The demo returns a fixed location in Ahmedabad.
+Verify that the pin is named ``203.0.113.10`` and that its details include
+the city and country.
+
 Action Synchronization
 ^^^^^^^^^^^^^^^^^^^^^^
 

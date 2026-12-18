@@ -67,7 +67,7 @@ from soar_sdk.decorators import (
 from soar_sdk.exceptions import ActionRegistrationError, FindingAPIError
 from soar_sdk.input_spec import InputSpecification
 from soar_sdk.logging import getLogger
-from soar_sdk.meta.actions import ActionLock
+from soar_sdk.meta.actions import ActionLock, ActionMap, _validate_map_options
 from soar_sdk.meta.webhooks import WebhookMeta
 from soar_sdk.params import Params
 from soar_sdk.shims.phantom_common.app_interface.app_interface import SoarRestClient
@@ -392,6 +392,7 @@ class App:
         params_class: type[Params] | None = None,
         output_class: type[ActionOutput] | None = None,
         render_as: str | None = None,
+        map_config: ActionMap | None = None,
         view_handler: str | NamedCallable | None = None,
         view_template: str | None = None,
         versions: str = "EQ(*)",
@@ -446,6 +447,8 @@ class App:
                 If not provided, uses generic parameter validation.
             output_class: Pydantic model class for structuring action output.
                 If not provided, uses generic output format.
+            render_as: Optional render mode ("table", "json", "custom", or "map").
+            map_config: Required with "map". Configures the native map labels and widget.
             view_handler: Optional import string to a view handler function,
                 or the imported function itself, to associate with this action.
                 Will be automatically decorated with the view_handler decorator.
@@ -482,6 +485,10 @@ class App:
             ...     view_template="custom_template.html",
             ... )
         """
+        _validate_map_options(
+            render_as, map_config, has_view_handler=view_handler is not None
+        )
+
         if isinstance(action, str):
             action = self._resolve_function_import(action)
 
@@ -518,6 +525,7 @@ class App:
             params_class=params_class,
             output_class=output_class,
             render_as=render_as,
+            map_config=map_config,
             view_handler=view_handler,
             versions=versions,
             summary_type=summary_type,
@@ -586,6 +594,7 @@ class App:
         params_class: type[Params] | None = None,
         output_class: type[ActionOutput] | None = None,
         render_as: str | None = None,
+        map_config: ActionMap | None = None,
         view_handler: NamedCallable | None = None,
         versions: str = "EQ(*)",
         summary_type: type[ActionOutput] | None = None,
@@ -596,6 +605,8 @@ class App:
         """Decorator for registering an action function.
 
         This decorator marks a function as an action handler for the app.
+        Set render_as to "map" and provide an ActionMap as map_config to use
+        the native SOAR map without a view handler.
         """
         return ActionDecorator(
             app=self,
@@ -608,6 +619,7 @@ class App:
             params_class=params_class,
             output_class=output_class,
             render_as=render_as,
+            map_config=map_config,
             view_handler=view_handler,
             versions=versions,
             summary_type=summary_type,

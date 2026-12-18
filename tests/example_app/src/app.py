@@ -8,6 +8,7 @@ from soar_sdk.action_results import ActionOutput, MakeRequestOutput, OutputField
 from soar_sdk.app import App
 from soar_sdk.asset import AssetField, BaseAsset, FieldCategory
 from soar_sdk.logging import getLogger
+from soar_sdk.meta.actions import ActionMap
 from soar_sdk.models.artifact import Artifact
 from soar_sdk.models.container import Container
 from soar_sdk.models.finding import Finding, FindingAttachment, FindingEmail
@@ -152,6 +153,70 @@ def test_table_output(
     params: TableParams, asset: Asset, soar: SOARClient
 ) -> JsonOutput:
     return JsonOutput(name="John", age=25)
+
+
+class GeolocateIPParams(Params):
+    ip: str = Param(description="IP address to display", cef_types=["ip", "ipv6"])
+
+
+class GeolocateIPOutput(ActionOutput):
+    latitude: float = OutputField(example_values=[23.0333])
+    longitude: float = OutputField(example_values=[72.6167])
+    country_name: str = OutputField(example_values=["India"])
+    city_name: str = OutputField(example_values=["Ahmedabad"])
+    postal_code: str = OutputField(example_values=["380007"])
+    as_org: str
+    state_name: str = OutputField(example_values=["Gujarat"])
+
+
+@app.action(
+    name="geolocate ip",
+    action_type="investigate",
+    read_only=True,
+    render_as="map",
+    map_config=ActionMap(
+        datapaths={
+            "name": "action_result.parameter.ip",
+            "latitude": "action_result.data.*.latitude",
+            "longitude": "action_result.data.*.longitude",
+            "Country": "action_result.data.*.country_name",
+            "City": "action_result.data.*.city_name",
+            "Postal Code": "action_result.data.*.postal_code",
+            "Organization": "action_result.data.*.as_org",
+            "State/Province": "action_result.data.*.state_name",
+        },
+        title="IP Geolocation",
+        width=10,
+        height=5,
+    ),
+)
+def geolocate_ip(params: GeolocateIPParams) -> GeolocateIPOutput:
+    """Return a fixed location to demonstrate SOAR's map widget."""
+    return GeolocateIPOutput(
+        latitude=23.0333,
+        longitude=72.6167,
+        country_name="India",
+        city_name="Ahmedabad",
+        postal_code="380007",
+        as_org="Example ISP",
+        state_name="Gujarat",
+    )
+
+
+# Register a native map for a nested output.
+app.register_action(
+    "actions.geolocate_nested:geolocate_nested",
+    action_type="investigate",
+    read_only=True,
+    render_as="map",
+    map_config=ActionMap(
+        datapaths={
+            "name": "action_result.parameter.ip",
+            "latitude": "action_result.data.*.loc.latitude",
+            "longitude": "action_result.data.*.loc.longitude",
+        },
+    ),
+)
 
 
 from .actions.reverse_string import render_reverse_string_view
