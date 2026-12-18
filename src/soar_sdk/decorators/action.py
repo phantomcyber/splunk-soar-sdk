@@ -24,7 +24,7 @@ from soar_sdk.abstract import SOARClient
 from soar_sdk.action_results import ActionOutput, ActionResult
 from soar_sdk.async_utils import run_async_if_needed
 from soar_sdk.exceptions import ActionFailure
-from soar_sdk.meta.actions import ActionLock, ActionMeta
+from soar_sdk.meta.actions import ActionLock, ActionMap, ActionMeta
 from soar_sdk.params import Params
 from soar_sdk.types import Action, NamedCallable, action_protocol
 
@@ -50,7 +50,7 @@ class ActionDecorator:
         | Iterator[type[ActionOutput]]
         | AsyncGenerator[type[ActionOutput]]
         | list[type[ActionOutput]] = None,
-        render_as: str | None = None,
+        render_as: str | ActionMap | None = None,
         view_handler: NamedCallable | None = None,
         versions: str = "EQ(*)",
         summary_type: type[ActionOutput] | None = None,
@@ -118,12 +118,17 @@ class ActionDecorator:
                 "Return type for action function must be derived from ActionOutput class."
             )
 
-        if self.view_handler:
+        is_map = isinstance(self.render_as, ActionMap)
+        if self.view_handler and not is_map:
             self.render_as = "custom"
 
-        if self.render_as and self.render_as not in ("table", "json", "custom"):
+        if (
+            self.render_as
+            and not is_map
+            and self.render_as not in ("table", "json", "custom")
+        ):
             raise ValueError(
-                "Please only specify render_as as 'table' or 'json' or 'custom'."
+                "render_as must be 'table', 'json', 'custom', or an ActionMap."
             )
 
         @action_protocol
