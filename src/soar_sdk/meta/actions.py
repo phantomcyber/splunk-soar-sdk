@@ -70,16 +70,13 @@ class ActionMap(BaseModel):
         return datapaths
 
 
-def _validate_map_options(
-    render_as: str | None, map_config: ActionMap | None, *, has_view_handler: bool
+def _validate_map_view_handler(
+    render_as: str | ActionMap | None, *, has_view_handler: bool
 ) -> None:
-    if render_as == "map":
-        if has_view_handler:
-            raise ValueError("render_as='map' cannot be combined with view_handler")
-        if map_config is None:
-            raise ValueError("render_as='map' requires map_config")
-    elif map_config is not None:
-        raise ValueError("map_config requires render_as='map'")
+    if isinstance(render_as, ActionMap) and has_view_handler:
+        raise ValueError(
+            "render_as=ActionMap(...) cannot be combined with view_handler"
+        )
 
 
 class ActionMeta(BaseModel):
@@ -96,9 +93,8 @@ class ActionMeta(BaseModel):
     verbose: str = ""
     parameters: Type[Params] = Field(default=Params)  # noqa: UP006
     output: Type[ActionOutput] = Field(default=ActionOutput)  # noqa: UP006
-    render_as: str | None = None
+    render_as: str | ActionMap | None = None
     view_handler: NamedCallable | None = None
-    map_config: ActionMap | None = Field(default=None, exclude=True)
     summary_type: Type[ActionOutput] | None = Field(default=None, exclude=True)  # noqa: UP006
     lock: ActionLock | None = None
     enable_concurrency_lock: bool = Field(default=False, exclude=True)
@@ -122,11 +118,10 @@ class ActionMeta(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def validate_map_options(self) -> "ActionMeta":
-        """Validate the native map options against the action's rendering mode."""
-        _validate_map_options(
+    def validate_map_view_handler(self) -> "ActionMeta":
+        """Reject attempts to use a custom view handler with a native map."""
+        _validate_map_view_handler(
             getattr(self, "render_as", None),
-            getattr(self, "map_config", None),
             has_view_handler=getattr(self, "view_handler", None) is not None,
         )
         return self
@@ -142,23 +137,10 @@ class ActionMeta(BaseModel):
         if self.view_handler:
             self.render_as = "custom"
 
-        if self.render_as:
-            data["render"] = {
-                "type": self.render_as,
-            }
-
-        if self.view_handler:
-            module = self.view_handler.__module__
-            module_parts = module.split(".")
-            if len(module_parts) > 1:
-                relative_module = ".".join(module_parts[1:])
-            else:
-                relative_module = module
-            data["render"]["view"] = f"{relative_module}.{self.view_handler.__name__}"
-
-        if self.map_config is not None:
+        render_as = self.render_as
+        if isinstance(render_as, ActionMap):
             labels_by_path = {
-                path: label for label, path in self.map_config.datapaths.items()
+                path: label for label, path in render_as.datapaths.items()
             }
             published_paths = {entry["data_path"] for entry in data["output"]}
             unknown_paths = labels_by_path.keys() - published_paths
@@ -173,9 +155,21 @@ class ActionMeta(BaseModel):
                 else entry
                 for entry in data["output"]
             ]
-            data["render"].update(
-                self.map_config.model_dump(exclude={"datapaths"}, exclude_none=True)
-            )
+            data["render"] = {
+                "type": "map",
+                **render_as.model_dump(exclude={"datapaths"}, exclude_none=True),
+            }
+        elif render_as:
+            data["render"] = {"type": render_as}
+
+        if self.view_handler:
+            module = self.view_handler.__module__
+            module_parts = module.split(".")
+            if len(module_parts) > 1:
+                relative_module = ".".join(module_parts[1:])
+            else:
+                relative_module = module
+            data["render"]["view"] = f"{relative_module}.{self.view_handler.__name__}"
 
         # Remove view_handler from the output since in render
         data.pop("view_handler", None)

@@ -173,8 +173,7 @@ class GeolocateIPOutput(ActionOutput):
     name="geolocate ip",
     action_type="investigate",
     read_only=True,
-    render_as="map",
-    map_config=ActionMap(
+    render_as=ActionMap(
         datapaths={
             "name": "action_result.parameter.ip",
             "latitude": "action_result.data.*.latitude",
@@ -208,8 +207,7 @@ app.register_action(
     "actions.geolocate_nested:geolocate_nested",
     action_type="investigate",
     read_only=True,
-    render_as="map",
-    map_config=ActionMap(
+    render_as=ActionMap(
         datapaths={
             "name": "action_result.parameter.ip",
             "latitude": "action_result.data.*.loc.latitude",

@@ -255,7 +255,7 @@ The two methods are functionally equivalent. The decorator method is often more 
 Native Maps
 ^^^^^^^^^^^
 
-Use :class:`~soar_sdk.meta.actions.ActionMap` with ``render_as="map"`` to show action
+Pass :class:`~soar_sdk.meta.actions.ActionMap` as ``render_as`` to show action
 results in SOAR's native map widget. Map the lowercase labels ``latitude`` and
 ``longitude`` to the coordinate datapaths. Map ``name`` to a pin title, such as
 an input IP address, and add display labels for the pin details. Import

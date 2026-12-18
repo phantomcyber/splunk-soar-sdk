@@ -37,7 +37,7 @@ def test_example_map_manifests_and_results(mocker):
         "width": 10,
         "height": 5,
     }
-    assert "map_config" not in flat
+    assert "render_as" not in flat
     flat_map_entries = {
         entry["map_info"]: entry for entry in flat["output"] if "map_info" in entry
     }
@@ -115,52 +115,29 @@ def test_invalid_map_datapaths(datapaths, error):
 
 @pytest.mark.parametrize("via_register", [False, True])
 @pytest.mark.parametrize(
-    ("render_as", "map_config", "view_handler", "error"),
+    ("render_as", "view_handler", "error"),
     [
-        ("map", None, None, "render_as='map' requires map_config"),
+        ("map", None, "render_as must be"),
         (
-            "map",
             ActionMap(datapaths=COORDINATES),
             example_view,
-            "render_as='map' cannot be combined with view_handler",
-        ),
-        (None, ActionMap(datapaths=COORDINATES), None, "map_config requires render_as"),
-        (
-            "table",
-            ActionMap(datapaths=COORDINATES),
-            None,
-            "map_config requires render_as",
-        ),
-        (
-            "json",
-            ActionMap(datapaths=COORDINATES),
-            None,
-            "map_config requires render_as",
-        ),
-        (
-            "custom",
-            ActionMap(datapaths=COORDINATES),
-            example_view,
-            "map_config requires render_as",
+            r"ActionMap\(\.\.\.\) cannot be combined with view_handler",
         ),
     ],
 )
 def test_invalid_map_registration(
-    simple_app, via_register, render_as, map_config, view_handler, error
+    simple_app, via_register, render_as, view_handler, error
 ):
     if via_register:
         with pytest.raises(ValueError, match=error):
             simple_app.register_action(
-                example_action,
-                render_as=render_as,
-                map_config=map_config,
-                view_handler=view_handler,
+                example_action, render_as=render_as, view_handler=view_handler
             )
     else:
         with pytest.raises(ValueError, match=error):
-            simple_app.action(
-                render_as=render_as, map_config=map_config, view_handler=view_handler
-            )(example_action)
+            simple_app.action(render_as=render_as, view_handler=view_handler)(
+                example_action
+            )
     assert simple_app.actions_manager.get_actions() == {}
 
 
@@ -175,9 +152,7 @@ def test_map_datapath_must_match_published_path(simple_app):
     config = ActionMap(
         datapaths={**COORDINATES, "latitude": "action_result.data.*.lat"}
     )
-    action = simple_app.register_action(
-        aliased_action, render_as="map", map_config=config
-    )
+    action = simple_app.register_action(aliased_action, render_as=config)
 
     with pytest.raises(
         ValueError, match=r"Unknown map datapath 'action_result\.data\.\*\.lat'"

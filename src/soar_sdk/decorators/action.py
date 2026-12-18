@@ -50,14 +50,13 @@ class ActionDecorator:
         | Iterator[type[ActionOutput]]
         | AsyncGenerator[type[ActionOutput]]
         | list[type[ActionOutput]] = None,
-        render_as: str | None = None,
+        render_as: str | ActionMap | None = None,
         view_handler: NamedCallable | None = None,
         versions: str = "EQ(*)",
         summary_type: type[ActionOutput] | None = None,
         lock: ActionLock | None = None,
         enable_concurrency_lock: bool = False,
         flatten_results: bool = True,
-        map_config: ActionMap | None = None,
     ) -> None:
         self.app = app
         self.name = name
@@ -69,7 +68,6 @@ class ActionDecorator:
         self.params_class = params_class
         self.output_class = output_class
         self.render_as = render_as
-        self.map_config = map_config
         self.view_handler = view_handler
         self.versions = versions
         self.summary_type = summary_type
@@ -120,12 +118,17 @@ class ActionDecorator:
                 "Return type for action function must be derived from ActionOutput class."
             )
 
-        if self.view_handler and self.render_as != "map":
+        is_map = isinstance(self.render_as, ActionMap)
+        if self.view_handler and not is_map:
             self.render_as = "custom"
 
-        if self.render_as and self.render_as not in ("table", "json", "custom", "map"):
+        if (
+            self.render_as
+            and not is_map
+            and self.render_as not in ("table", "json", "custom")
+        ):
             raise ValueError(
-                "Please only specify render_as as 'table', 'json', 'custom', or 'map'."
+                "render_as must be 'table', 'json', 'custom', or an ActionMap."
             )
 
         @action_protocol
@@ -182,7 +185,6 @@ class ActionDecorator:
             output=validated_output_class,
             versions=self.versions,
             render_as=self.render_as,
-            map_config=self.map_config,
             view_handler=self.view_handler,
             summary_type=self.summary_type,
             lock=self.lock,

@@ -217,7 +217,7 @@ def test_action_decoration_with_render_as(simple_app: App):
 def test_action_with_bad_render_as(simple_app: App):
     with pytest.raises(
         ValueError,
-        match="Please only specify render_as as 'table', 'json', 'custom', or 'map'.",
+        match="render_as must be 'table', 'json', 'custom', or an ActionMap.",
     ):
 
         @simple_app.action(
