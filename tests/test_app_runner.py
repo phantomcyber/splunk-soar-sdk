@@ -16,6 +16,7 @@ from soar_sdk.action_results import ActionOutput
 from soar_sdk.app import App
 from soar_sdk.app_cli_runner import AppCliRunner
 from soar_sdk.asset import AssetField, BaseAsset
+from soar_sdk.exceptions import ActionFailure
 from soar_sdk.params import Param, Params
 from soar_sdk.webhooks.models import WebhookRequest, WebhookResponse
 
@@ -630,11 +631,13 @@ def test_run_action_cli(
 
 
 @pytest.mark.parametrize("serialize_by_alias", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
 def test_run_action_cli_masks_sensitive_parameters(
     simple_app: App,
     tmp_asset_and_param_files: tuple[Path, Path],
     capsys: pytest.CaptureFixture[str],
     serialize_by_alias: bool,
+    fails: bool,
 ):
     """Mask CLI output while preserving the action inputs and result."""
 
@@ -651,6 +654,8 @@ def test_run_action_cli_masks_sensitive_parameters(
     @simple_app.action()
     def use_token(params: SensitiveParams) -> ActionOutput:
         received(params.token)
+        if fails:
+            raise ActionFailure("Request failed")
         return ActionOutput()
 
     _, param_file = tmp_asset_and_param_files
@@ -663,6 +668,7 @@ def test_run_action_cli_masks_sensitive_parameters(
     received.assert_called_once_with("example-action-secret")
     key = "api_token" if serialize_by_alias else "token"
     (result,) = simple_app.actions_manager.get_action_results()
+    assert result.get_status() is (not fails)
     assert result.get_param() == {key: "example-action-secret", "label": "visible"}
     captured = capsys.readouterr()
     assert f'"{key}": "<redacted>"' in captured.out

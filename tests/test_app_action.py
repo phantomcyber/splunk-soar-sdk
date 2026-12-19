@@ -314,17 +314,17 @@ def test_action_decoration_passing_output_type_as_argument(simple_app):
     foo(SampleActionParams())
 
 
-def test_action_failure_raised(simple_app: App, mocker: pytest_mock.MockerFixture):
+def test_action_failure_raised(simple_app: App, sample_params: SampleParams):
     @simple_app.action()
-    def action_function(params: Params, soar: SOARClient) -> ActionOutput:
+    def action_function(params: SampleParams, soar: SOARClient) -> ActionOutput:
         raise ActionFailure("Action failed")
 
-    # Mock the add_result method
-    add_result_mock = mocker.patch.object(simple_app.actions_manager, "add_result")
-
-    result = action_function(Params(), soar=simple_app.soar_client)
-    assert not result
-    assert add_result_mock.call_count == 1
+    assert action_function(sample_params, soar=simple_app.soar_client) is False
+    (result,) = simple_app.actions_manager.get_results()
+    assert result.get_status() is False
+    assert result.get_message() == "Action failure in action function: Action failed"
+    assert result.get_param() == sample_params.model_dump()
+    assert result.get_data() == []
 
 
 def test_other_failure_raised(simple_app: App):

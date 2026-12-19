@@ -538,6 +538,8 @@ def test_on_poll_failure(app_with_action: App):
     params = OnPollParams(start_time=0, end_time=1)
     result = on_poll_actionfailure(params)
     assert result is False
+    (action_result,) = app_with_action.actions_manager.get_results()
+    assert action_result.get_param() == params.model_dump()
 
 
 def test_on_poll_decoration_with_meta(app_with_action: App):
