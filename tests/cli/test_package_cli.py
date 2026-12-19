@@ -799,3 +799,143 @@ def test_package_build_fails_with_clear_error_on_connection_timeout(
     # Error should mention timeout or connection issue
     output = result.stdout + str(getattr(result, "exception", ""))
     assert "timeout" in output.lower() or "connection" in output.lower()
+
+
+def test_generated_manifest_and_static_resources(
+    tmp_path, wheel_resp_mock, sdist_build_mock
+):
+    project = tmp_path / "generated_example"
+    copytree("tests/example_app", project)
+    metadata = json.loads((project / "app.json").read_text())
+    metadata["actions"][0]["requires_es_saa_integration"] = True
+    metadata["actions"][0]["display_name"] = "Existing action display name"
+    metadata["configuration"]["verify_ssl"] = {"data_type": "boolean", "default": True}
+    metadata["python_version"] = "3.9"
+    metadata["pip39_dependencies"] = {"wheel": [{"input_file": "old.whl"}]}
+    metadata["custom_metadata"] = {"origin": "openapi"}
+    generated = tmp_path / "generated.json"
+    generated.write_text(json.dumps(metadata))
+    (project / "container.json").write_text("{}")
+    (project / "src/resource.json").write_text('{"test": true}')
+    archive = tmp_path / "generated.tgz"
+    sdk_wheel = tmp_path / "sdk.whl"
+    sdk_wheel.touch()
+
+    with patch.object(UvWheel, "validate_hash", return_value=None):
+        result = runner.invoke(
+            package,
+            [
+                "build",
+                str(project),
+                "-o",
+                str(archive),
+                "--generated-manifest",
+                str(generated),
+                "--with-sdk-wheel-from",
+                str(sdk_wheel),
+                "--static-resource",
+                "container.json",
+                "--static-resource",
+                "src/resource.json",
+            ],
+        )
+
+    assert result.exit_code == 0, (result.stdout, result.exception)
+    with tarfile.open(archive) as tar:
+        manifest_name = next(
+            name for name in tar.getnames() if name.endswith("/manifest.json")
+        )
+        root = manifest_name.removesuffix("/manifest.json")
+        manifest = json.load(tar.extractfile(manifest_name))
+        assert tar.extractfile(f"{root}/container.json").read() == b"{}"
+        assert tar.extractfile(f"{root}/src/resource.json").read() == b'{"test": true}'
+    assert manifest["actions"] == metadata["actions"]
+    assert manifest["configuration"] == metadata["configuration"]
+    assert manifest["custom_metadata"] == metadata["custom_metadata"]
+    assert manifest["python_version"] != "3.9"
+    assert "pip39_dependencies" not in manifest
+    assert manifest["pip313_dependencies"]["wheel"]
+
+
+@pytest.mark.parametrize(
+    ("transform", "message"),
+    [
+        (lambda _: "{", "Could not read generated manifest"),
+        (lambda _: "[]", "manifest with configuration"),
+        (
+            lambda m: json.dumps(m | {"configuration": []}),
+            "manifest with configuration",
+        ),
+        (lambda m: json.dumps(m | {"appid": "other"}), "must identify the SDK app"),
+        (lambda m: json.dumps(m | {"name": "other"}), "must identify the SDK app"),
+        (lambda m: json.dumps(m | {"actions": {}}), "actions must have identifiers"),
+        (
+            lambda m: json.dumps(m | {"actions": [None]}),
+            "actions must have identifiers",
+        ),
+        (lambda m: json.dumps(m | {"actions": [{}]}), "actions must have identifiers"),
+        (
+            lambda m: json.dumps(m | {"actions": [{"identifier": ""}]}),
+            "actions must have identifiers",
+        ),
+        (
+            lambda m: json.dumps(m | {"actions": m["actions"] * 2}),
+            "must match the SDK",
+        ),
+        (lambda m: json.dumps(m | {"actions": []}), "must match the SDK"),
+    ],
+)
+def test_invalid_generated_manifest(tmp_path, transform, message):
+    example = Path.cwd() / "tests/example_app"
+    metadata = json.loads((example / "app.json").read_text())
+    generated = tmp_path / "generated.json"
+    generated.write_text(transform(metadata))
+    result = runner.invoke(
+        package, ["build", str(example), "--generated-manifest", str(generated)]
+    )
+    assert result.exit_code == 2
+    assert message in result.output
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [
+        ["/outside"],
+        ["../outside"],
+        ["."],
+        ["wheels/resource"],
+        ["manifest.json"],
+        ["dir\\outside"],
+        ["nonexistent"],
+        ["linked.json"],
+        ["container.json", "container.json"],
+    ],
+)
+def test_invalid_static_resources(tmp_path, resources):
+    (tmp_path / "container.json").write_text("{}")
+    (tmp_path / "linked.json").symlink_to(tmp_path / "container.json")
+    args = [arg for file in resources for arg in ("--static-resource", file)]
+    result = runner.invoke(package, ["build", str(tmp_path), *args])
+    assert result.exit_code == 2
+    assert "static resource" in result.output.lower()
+
+
+def test_static_resource_cannot_shadow_packaged_file(
+    tmp_path, wheel_resp_mock, sdist_build_mock
+):
+    example = Path.cwd() / "tests/example_app"
+    archive = tmp_path / "collision.tgz"
+    with patch.object(UvWheel, "validate_hash", return_value=None):
+        result = runner.invoke(
+            package,
+            [
+                "build",
+                str(example),
+                "-o",
+                str(archive),
+                "--static-resource",
+                "src/app.py",
+            ],
+        )
+    assert result.exit_code == 2
+    assert "Static resource already packaged" in result.output
