@@ -128,7 +128,7 @@ class AppClient(SOARClient[SummaryType]):
         session_id = soar_auth.user_session_token
         self._client = self._create_client(soar_auth.base_url)
 
-        if is_onprem_broker_install() and self._broker_ph_auth_token:
+        if self._uses_broker_auth():
             return
 
         if session_id:
@@ -198,6 +198,12 @@ class AppClient(SOARClient[SummaryType]):
         session_id = self._client.cookies.get("sessionid")
         return session_id or ""
 
+    def _uses_soar_rest_api(self) -> bool:
+        return super()._uses_soar_rest_api() or self._uses_broker_auth()
+
+    def _uses_broker_auth(self) -> bool:
+        return is_onprem_broker_install() and bool(self._broker_ph_auth_token)
+
     def _prepare_broker_request(
         self, endpoint: str, headers: dict[str, str] | None
     ) -> tuple[str, dict[str, str]]:
@@ -208,7 +214,7 @@ class AppClient(SOARClient[SummaryType]):
         """
         headers = headers or {}
 
-        if not is_onprem_broker_install() or not self._broker_ph_auth_token:
+        if not self._uses_broker_auth():
             return endpoint, headers
 
         # Ensure endpoint starts with /

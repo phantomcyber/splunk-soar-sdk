@@ -1,3 +1,4 @@
+import json
 import runpy
 import ssl
 import sys
@@ -5,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from types import ModuleType
 from typing import Any
 from unittest.mock import patch
 
@@ -472,6 +474,82 @@ def test_authenticate_skips_login_on_broker(mock_broker, simple_connector: AppCl
     )
     simple_connector.authenticate_soar_client(auth)
     assert simple_connector._broker_ph_auth_token == "broker-token"
+
+
+@pytest.mark.parametrize(
+    ("is_rpc", "auth_header", "auth_value"),
+    [
+        pytest.param(None, "ph-auth-token", "broker-token", id="classic-7.0"),
+        pytest.param(False, "ph-auth-token", "broker-token", id="classic"),
+        pytest.param(True, "Authorization", "Bearer broker-token", id="rpc"),
+    ],
+)
+def test_container_lifecycle_on_broker(
+    monkeypatch,
+    httpx2_mock,
+    simple_connector: AppClient,
+    is_rpc,
+    auth_header,
+    auth_value,
+):
+    platform_install_info = ModuleType("phantom_common.install_info")
+    platform_install_info.__dict__.update(
+        get_product_version=lambda: "7.0.1" if is_rpc is None else "8.7.0",
+        get_verify_ssl_setting=lambda: True,
+        is_onprem_broker_install=lambda: True,
+    )
+    # SOAR 7.0 exposes classic broker detection only.
+    if is_rpc is not None:
+        platform_install_info.__dict__["is_onprem_broker_rpc_install"] = lambda: is_rpc
+
+    monkeypatch.setitem(sys.modules, "phantom_common", ModuleType("phantom_common"))
+    monkeypatch.setitem(
+        sys.modules, platform_install_info.__name__, platform_install_info
+    )
+    shim = runpy.run_path(str(Path(install_info.__file__)))
+    monkeypatch.setattr(
+        "soar_sdk.app_client.is_onprem_broker_install", shim["is_onprem_broker_install"]
+    )
+    monkeypatch.setattr(
+        "soar_sdk.app_client.is_onprem_broker_rpc_install",
+        shim["is_onprem_broker_rpc_install"],
+    )
+    auth = SOARClientAuth(
+        base_url="https://localhost:9999",
+        broker_ph_auth_token="broker-token",
+        user_hash_key="hash-key",
+    )
+    simple_connector.update_client(auth, asset_id="11")
+    proxy_url = "https://localhost:9999/rest/broker/api_proxy/rest"
+    create_container = httpx2_mock.post(f"{proxy_url}/container").respond(
+        200, json={"id": 42}
+    )
+    create_artifact = httpx2_mock.post(f"{proxy_url}/artifact").respond(
+        200, json={"id": 123}
+    )
+    delete_container = httpx2_mock.delete(f"{proxy_url}/container/42").respond(
+        200, json={"success": True}
+    )
+
+    container_id = simple_connector.container.create(
+        {"name": "Test", "label": "events"}
+    )
+    assert container_id == 42
+    artifact_id = simple_connector.artifact.create(
+        {"name": "Test artifact", "container_id": container_id, "run_automation": True}
+    )
+    assert artifact_id == 123
+    simple_connector.container.delete(container_id)
+
+    for route in (create_container, create_artifact, delete_container):
+        assert route.call_count == 1
+        request = route.calls[0].request
+        assert request.headers[auth_header] == auth_value
+        assert request.headers["PsaasImpersonationToken"] == "hash-key"
+        assert "X-CSRFToken" not in request.headers
+    artifact_payload = json.loads(create_artifact.calls[0].request.content)
+    assert artifact_payload["container_id"] == container_id
+    assert artifact_payload["run_automation"] is True
 
 
 @patch("soar_sdk.app_client.is_onprem_broker_install", return_value=True)
