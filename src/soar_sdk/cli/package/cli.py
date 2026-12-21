@@ -45,7 +45,11 @@ from rich.panel import Panel
 from tqdm import tqdm
 
 from soar_sdk.cli.manifests.processors import ManifestProcessor
-from soar_sdk.cli.package.resources import validate_static_resources
+from soar_sdk.cli.package.resources import (
+    add_static_resources,
+    validate_archive_root,
+    validate_static_resources,
+)
 from soar_sdk.cli.package.utils import (
     phantom_get_login_session,
     phantom_get_token_session,
@@ -198,7 +202,7 @@ def build(
         app_meta = ManifestProcessor("manifest.json", ".").build(
             is_sdk_locally_built=with_sdk_wheel_from is not None
         )
-        app_name = app_meta.name
+        app_name = validate_archive_root(app_meta.name)
 
         if output_file is None:
             output_file = cwd / f"{app_name}.tgz"
@@ -297,14 +301,7 @@ def build(
                 app_meta.pip313_dependencies.wheel.append(wheel_entry)
                 app_meta.pip315_dependencies.wheel.append(wheel_entry)
 
-            packaged_paths = set(app_tarball.getnames())
-            for resource in resources:
-                archive_path = f"{app_name}/{resource.as_posix()}"
-                if archive_path in packaged_paths:
-                    raise typer.BadParameter(
-                        f"Static resource already packaged: {resource}"
-                    )
-                app_tarball.add(resource, archive_path)
+            add_static_resources(app_tarball, project_context, app_name, resources)
 
             console.print("Writing manifest")
             manifest_json = json.dumps(app_meta.to_json_manifest(), indent=4).encode()

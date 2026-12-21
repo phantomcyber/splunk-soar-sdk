@@ -44,7 +44,6 @@ class AppMeta(BaseModel):
     license: str
     min_phantom_version: str = ""
     package_name: str
-    name_camelcase: str | None = None
     custom_metadata: dict[str, Any] | None = None
     project_name: str = Field(exclude=True)
     main_module: str = "src/app.py:app"  # TODO: Some validation would be nice

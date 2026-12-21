@@ -9,10 +9,12 @@ from urllib.parse import urlparse
 import httpx2
 import pytest
 import toml
+import typer
 from typer.testing import CliRunner
 
 from soar_sdk import __version__
 from soar_sdk.cli.package.cli import package
+from soar_sdk.cli.package.resources import add_static_resources, validate_archive_root
 from soar_sdk.cli.package.utils import (
     phantom_get_login_session,
     phantom_get_token_session,
@@ -883,3 +885,34 @@ def test_static_resource_cannot_shadow_packaged_file(
         )
     assert result.exit_code == 2
     assert "Static resource already packaged" in result.output
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "nested/name", "nested\\name", "C:"])
+def test_archive_root_is_single_directory(name):
+    with pytest.raises(typer.BadParameter, match="single archive directory"):
+        validate_archive_root(name)
+
+
+def test_static_resource_cannot_use_packaged_file_as_parent(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "example.json").write_text("{}")
+    with tarfile.open(tmp_path / "resource.tar", "w") as archive:
+        archive.addfile(tarfile.TarInfo("Example/assets"))
+        with pytest.raises(typer.BadParameter, match="already packaged"):
+            add_static_resources(
+                archive, tmp_path.resolve(), "Example", [Path("assets/example.json")]
+            )
+
+
+def test_static_resource_must_still_be_regular_when_archived(tmp_path):
+    (tmp_path / "example.json").write_text("{}")
+    directory_entry = tarfile.TarInfo("Example/example.json")
+    directory_entry.type = tarfile.DIRTYPE
+    with (
+        tarfile.open(tmp_path / "resource.tar", "w") as archive,
+        patch.object(archive, "gettarinfo", return_value=directory_entry),
+        pytest.raises(typer.BadParameter, match="regular project file"),
+    ):
+        add_static_resources(
+            archive, tmp_path.resolve(), "Example", [Path("example.json")]
+        )

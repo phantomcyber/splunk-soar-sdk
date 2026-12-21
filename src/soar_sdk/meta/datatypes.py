@@ -15,6 +15,8 @@ def as_datatype(t: type) -> str:
         return "numeric"
     elif t is bool:
         return "boolean"
+    elif t is dict:
+        return "object"
     elif t is ZoneInfo:
         return "timezone"
     raise TypeError(f"Unsupported field type: {t.__name__}")
@@ -32,6 +34,8 @@ def to_python_type(datatype: str) -> type:
         return int
     if datatype == "boolean":
         return bool
+    if datatype == "object":
+        return dict
     if datatype == "timezone":
         return ZoneInfo
     raise TypeError(f"Unsupported datatype: {datatype}")

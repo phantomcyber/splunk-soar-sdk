@@ -4,7 +4,7 @@ from pydantic import Field
 
 from soar_sdk.action_results import ActionOutput, OutputField
 from soar_sdk.app import App
-from soar_sdk.asset import AssetField, BaseAsset
+from soar_sdk.asset import AssetField, BaseAsset, FieldCategory
 from soar_sdk.cli.manifests.serializers import OutputsSerializer
 from soar_sdk.structured_params import StructuredParams
 
@@ -86,13 +86,9 @@ def test_app_and_action_metadata():
         product_name="Example",
         publisher="Splunk",
         appid="1e1618e7-2f70-4fc0-916a-f96facc2d2e4",
-        app_version="1.2.3-45",
-        name_camelcase="example",
-        product_version_regex=".*",
         custom_metadata={"release": "1.2.3"},
     )
 
-    assert app.app_meta_info["app_version"] == "1.2.3-45"
     assert app.app_meta_info["custom_metadata"] == {"release": "1.2.3"}
 
     def handler(params: Query): ...
@@ -107,14 +103,12 @@ def test_app_and_action_metadata():
     assert meta["proxy"] == {"proxy_path": "/proxy"}
 
 
-def test_ungrouped_asset_fields_with_explicit_order_and_examples():
+def test_asset_fields_follow_declaration_order_and_keep_examples():
     class Asset(BaseAsset):
-        url: str = AssetField(category=None, order=0)
+        url: str = AssetField()
         verify_ssl: bool = AssetField(
             default=True,
             required=False,
-            category=None,
-            order=3,
             example_values=[True, False],
         )
         internal: int = Field(default=5, exclude=True)
@@ -125,7 +119,9 @@ def test_ungrouped_asset_fields_with_explicit_order_and_examples():
     assert fields["verify_ssl"] == {
         "data_type": "boolean",
         "description": "Verify Ssl",
-        "order": 3,
+        "order": 1,
+        "category": FieldCategory.CONNECTIVITY,
+        "required": False,
         "example_values": [True, False],
         "default": True,
     }

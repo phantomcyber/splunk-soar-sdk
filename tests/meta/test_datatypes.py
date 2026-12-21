@@ -10,6 +10,7 @@ from soar_sdk.meta import datatypes
         (int, "numeric"),
         (float, "numeric"),
         (bool, "boolean"),
+        (dict, "object"),
     ),
 )
 def test_as_datatype_valid_types(python_type, expected_datatype):
@@ -21,7 +22,6 @@ def test_as_datatype_valid_types(python_type, expected_datatype):
     "invalid_type",
     (
         list,
-        dict,
         tuple,
         set,
         complex,
@@ -46,6 +46,7 @@ def test_as_datatype_invalid_types(invalid_type):
         ("python_script", str),
         ("numeric", int),
         ("boolean", bool),
+        ("object", dict),
     ],
 )
 def test_to_python_type_valid_datatypes(datatype, expected_python_type):

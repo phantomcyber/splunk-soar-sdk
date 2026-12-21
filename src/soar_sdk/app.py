@@ -157,9 +157,6 @@ class App:
         asset_cls: type[BaseAsset] = BaseAsset,
         encrypt_cache_state: bool = True,
         encrypt_ingest_state: bool = True,
-        app_version: str | None = None,
-        name_camelcase: str | None = None,
-        product_version_regex: str | None = None,
         custom_metadata: dict[str, Any] | None = None,
     ) -> None:
         self.asset_cls = asset_cls
@@ -196,14 +193,8 @@ class App:
             "appid": appid,
         }
 
-        for key, value in {
-            "app_version": app_version,
-            "name_camelcase": name_camelcase,
-            "product_version_regex": product_version_regex,
-            "custom_metadata": custom_metadata,
-        }.items():
-            if value is not None:
-                self.app_meta_info[key] = value
+        if custom_metadata is not None:
+            self.app_meta_info["custom_metadata"] = custom_metadata
 
         self.actions_manager: ActionsManager = ActionsManager()
         self.soar_client: SOARClient = AppClient()

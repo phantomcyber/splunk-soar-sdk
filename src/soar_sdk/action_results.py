@@ -283,9 +283,7 @@ class ActionOutput(BaseModel):
                 continue
             else:
                 try:
-                    type_name = (
-                        "object" if field_type is dict else as_datatype(field_type)
-                    )
+                    type_name = as_datatype(field_type)
                 except TypeError as e:
                     raise TypeError(
                         f"Failed to serialize output field {field_name}: {e}"
