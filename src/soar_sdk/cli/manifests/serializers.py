@@ -4,9 +4,7 @@ __lazy_modules__ = {
     "logging",
     "soar_sdk.action_results",
     "soar_sdk.field_utils",
-    "soar_sdk.meta.datatypes",
     "soar_sdk.params",
-    "soar_sdk.structured_params",
     "typing",
 }
 
@@ -16,10 +14,8 @@ from logging import getLogger
 from typing import Any
 
 from soar_sdk.action_results import ActionOutput, OutputFieldSpecification
-from soar_sdk.field_utils import normalize_field_annotation, parse_json_schema_extra
-from soar_sdk.meta.datatypes import as_datatype
-from soar_sdk.params import Params
-from soar_sdk.structured_params import StructuredParams
+from soar_sdk.field_utils import parse_json_schema_extra
+from soar_sdk.params import Params, _parameter_annotation, _parameter_data_type
 
 logger = getLogger(__name__)
 
@@ -50,34 +46,18 @@ class OutputsSerializer:
         if column_order_counter is None:
             column_order_counter = itertools.count()
 
-        if issubclass(params_class, StructuredParams):
-            for name, field_schema in params_class._to_json_schema().items():
-                spec = OutputFieldSpecification(
-                    data_path=f"action_result.parameter.{name}",
-                    data_type=field_schema["data_type"],
-                )
-                if contains := field_schema.get("contains"):
-                    spec["contains"] = contains
-                yield spec
-            return
-
         for field_name, field in params_class.model_fields.items():
             annotation = field.annotation
             if annotation is None:
                 continue
 
-            normalized = normalize_field_annotation(
-                annotation,
-                field_name=field_name,
-                context="Action parameter",
-                allow_list=False,
-            )
+            parameter_type, _ = _parameter_annotation(annotation, field_name)
 
             parameter_name = field.alias or field_name
 
             spec = OutputFieldSpecification(
                 data_path=f"action_result.parameter.{parameter_name}",
-                data_type=as_datatype(normalized.base_type),
+                data_type=_parameter_data_type(parameter_type, field_name),
             )
 
             json_schema_extra = parse_json_schema_extra(field.json_schema_extra)

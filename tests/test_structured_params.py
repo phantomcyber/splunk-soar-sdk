@@ -1,20 +1,22 @@
+from types import GenericAlias
 from typing import Annotated
 
-from pydantic import Field
+import pytest
+from pydantic import BaseModel, Field
 
 from soar_sdk.action_results import ActionOutput, OutputField
 from soar_sdk.app import App
 from soar_sdk.asset import AssetField, BaseAsset, FieldCategory
 from soar_sdk.cli.manifests.serializers import OutputsSerializer
-from soar_sdk.structured_params import StructuredParams
+from soar_sdk.params import Param, Params
 
 
-class Filter(StructuredParams):
+class Filter(BaseModel):
     name: str = Field(alias="field", json_schema_extra={"cef_types": ["file name"]})
     limit: int | None = 10
 
 
-class Query(StructuredParams):
+class Query(Params):
     filters: list[Annotated[Filter, Field(description="An individual filter")]]
     ids: list[str] | None = Field(
         default=None, json_schema_extra={"order": 0, "display_name": "Record IDs"}
@@ -42,9 +44,9 @@ def test_typed_nested_parameters_serialize():
     assert schema["ids"]["display_name"] == "Record IDs"
     assert schema["include_archived"]["default"] == ""
 
-    datapaths = list(OutputsSerializer.serialize_parameter_datapaths(Filter))
-    assert datapaths[0]["contains"] == ["file name"]
-    assert datapaths[1]["data_type"] == "numeric"
+    datapaths = list(OutputsSerializer.serialize_parameter_datapaths(Query))
+    assert datapaths[0]["data_type"] == "array"
+    assert datapaths[1]["data_type"] == "array"
 
 
 def test_only_declared_output_datapaths_are_serialized():
@@ -126,3 +128,38 @@ def test_asset_fields_follow_declaration_order_and_keep_examples():
         "default": True,
     }
     assert "internal" not in fields
+
+
+def test_structured_inputs_use_pydantic_defaults():
+    class Options(Params):
+        labels: list[str] | None = Field(default_factory=list)
+        filters: list[Filter] | None = Field(default_factory=list)
+        label: str | None = Param()
+        query_name: str | None = Field(default=None, description="")
+
+    values = Options()
+    assert values.labels == []
+    assert values.filters == []
+    assert values.label is None
+    schema = Options._to_json_schema()
+    assert schema["labels"]["required"] is False
+    assert schema["labels"]["items"][0]["data_type"] == "string"
+    assert schema["query_name"]["description"] == "Query Name"
+
+
+def test_params_reject_heterogeneous_union():
+    class Ambiguous(Params):
+        choice: int | str
+
+    with pytest.raises(TypeError, match="only Optional"):
+        Ambiguous._to_json_schema()
+
+
+def test_params_reject_list_with_multiple_item_types():
+    item_types = GenericAlias(list, (int, str))
+
+    class Ambiguous(Params):
+        items: item_types
+
+    with pytest.raises(TypeError, match="must declare one item type"):
+        Ambiguous._to_json_schema()
