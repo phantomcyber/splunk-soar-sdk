@@ -16,6 +16,7 @@ from soar_sdk.action_results import ActionOutput
 from soar_sdk.app import App
 from soar_sdk.app_cli_runner import AppCliRunner
 from soar_sdk.asset import AssetField, BaseAsset
+from soar_sdk.exceptions import ActionFailure
 from soar_sdk.params import Param, Params
 from soar_sdk.webhooks.models import WebhookRequest, WebhookResponse
 
@@ -630,13 +631,15 @@ def test_run_action_cli(
 
 
 @pytest.mark.parametrize("serialize_by_alias", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
 def test_run_action_cli_masks_sensitive_parameters(
     simple_app: App,
     tmp_asset_and_param_files: tuple[Path, Path],
     capsys: pytest.CaptureFixture[str],
     serialize_by_alias: bool,
+    fails: bool,
 ):
-    """Mask CLI output while preserving the action inputs and result."""
+    """Redact secrets and use advertised keys for result parameters."""
 
     class SensitiveParams(Params):
         model_config = ConfigDict(
@@ -644,30 +647,60 @@ def test_run_action_cli_masks_sensitive_parameters(
         )
 
         token: str = Param(sensitive=True, alias="api_token")
-        label: str
+        password: str = Param(sensitive=True)
+        optional_password: str | None = Param(sensitive=True, required=False)
+        label: str = Param(alias="display_label")
 
     received = mock.Mock()
 
     @simple_app.action()
     def use_token(params: SensitiveParams) -> ActionOutput:
-        received(params.token)
+        received(params.token, params.password, params.optional_password, params.label)
+        if fails:
+            raise ActionFailure("Request failed")
         return ActionOutput()
 
     _, param_file = tmp_asset_and_param_files
     param_file.write_text(
-        json.dumps({"api_token": "example-action-secret", "label": "visible"})
+        json.dumps(
+            {
+                "api_token": "example-action-secret",
+                "password": "example-action-password",
+                "display_label": "visible",
+            }
+        )
     )
 
     AppCliRunner(simple_app).run(["action", "use_token", "-p", str(param_file)])
 
-    received.assert_called_once_with("example-action-secret")
-    key = "api_token" if serialize_by_alias else "token"
+    received.assert_called_once_with(
+        "example-action-secret", "example-action-password", None, "visible"
+    )
     (result,) = simple_app.actions_manager.get_action_results()
-    assert result.get_param() == {key: "example-action-secret", "label": "visible"}
+    assert result.get_status() is (not fails)
+    result_params = result.get_param()
+    assert result_params == {
+        "api_token": "********",
+        "password": "********",
+        "optional_password": None,
+        "display_label": "visible",
+    }
+    manifest = use_token.meta.model_dump()
+    assert manifest["parameters"]["api_token"]["data_type"] == "password"
+    parameter_datapaths = {
+        output["data_path"]
+        for output in manifest["output"]
+        if output["data_path"].startswith("action_result.parameter.")
+    }
+    assert parameter_datapaths == {
+        f"action_result.parameter.{key}" for key in result_params
+    }
     captured = capsys.readouterr()
-    assert f'"{key}": "<redacted>"' in captured.out
-    assert '"label": "visible"' in captured.out
+    assert '"api_token": "<redacted>"' in captured.out
+    assert '"password": "<redacted>"' in captured.out
+    assert '"display_label": "visible"' in captured.out
     assert "example-action-secret" not in captured.out + captured.err
+    assert "example-action-password" not in captured.out + captured.err
 
 
 @pytest.mark.parametrize(

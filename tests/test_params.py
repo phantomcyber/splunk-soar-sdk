@@ -1,5 +1,5 @@
 import pytest
-from pydantic import ValidationError
+from pydantic import ConfigDict, ValidationError
 
 from soar_sdk.params import MakeRequestParams, Param, Params
 from tests.stubs import SampleActionParams
@@ -18,6 +18,50 @@ def test_sensitive_param_must_be_str():
         BrokenParams._to_json_schema()
 
     assert e.match("Sensitive parameter secret must be type str, not bool")
+
+
+@pytest.mark.parametrize("serialize_by_alias", [False, True])
+def test_result_params_use_param_aliases(serialize_by_alias):
+    class AliasedParams(Params):
+        model_config = ConfigDict(serialize_by_alias=serialize_by_alias)
+
+        label: str = Param(alias="display_label")
+
+    params = AliasedParams(display_label="visible")
+
+    assert params._to_action_result_params() == {"display_label": "visible"}
+
+
+def test_result_params_redact_sensitive_names_also_accepted_as_extras():
+    class ParamsWithExtras(Params):
+        model_config = ConfigDict(extra="allow", serialize_by_alias=True)
+
+        token: str = Param(sensitive=True, alias="api_token")
+        password: str = Param(sensitive=True)
+        label: str
+
+    params = ParamsWithExtras.model_validate(
+        {
+            "api_token": "example-token",
+            "token": "example-duplicate",
+            "password": "example-password",
+            "label": "visible",
+            "extra_label": "also visible",
+        }
+    )
+
+    assert params._to_action_result_params() == {
+        "api_token": "********",
+        "token": "********",
+        "password": "********",
+        "label": "visible",
+        "extra_label": "also visible",
+    }
+    assert params.token == "example-token"
+    assert params.model_extra == {
+        "token": "example-duplicate",
+        "extra_label": "also visible",
+    }
 
 
 def test_make_request_params_validation():

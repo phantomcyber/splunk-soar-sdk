@@ -404,7 +404,7 @@ def _run_direct_es_poll(
     result = ActionResult(
         status=status != "error",
         message=message,
-        param=params.model_dump(),
+        param=params._to_action_result_params(),
     )
     for outcome in results:
         result.add_data(outcome)
