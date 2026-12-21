@@ -1,14 +1,21 @@
+import ssl
+import time
+import traceback
 from unittest.mock import Mock
+from urllib.parse import parse_qs
 
 import httpx2
 import pytest
+from respx import MockResponse
 
+from soar_sdk.auth.client import OAuthClientError
 from soar_sdk.auth.factories import (
     create_oauth_auth,
     create_oauth_callback_handler,
     create_oauth_client,
 )
 from soar_sdk.auth.httpx_auth import OAuthBearerAuth
+from soar_sdk.auth.models import OAuthGrantType
 
 
 @pytest.fixture
@@ -174,6 +181,220 @@ class TestCreateOAuthClient:
         ) as client:
             assert client._auth._oauth_client._config.scope == ["custom_scope"]
             assert client._auth._auto_refresh is False
+
+
+class TestClientCredentialsClient:
+    resource_url = "https://api.example.com/resource"
+
+    @pytest.fixture
+    def cached_token(self, mock_asset):
+        def store(token=None, *, client_id=None):
+            mock_asset.auth_state.put_all(
+                {
+                    "oauth": {
+                        "client_id": client_id or mock_asset.client_id,
+                        "token": {"access_token": "token-a", **(token or {})},
+                    }
+                }
+            )
+
+        return store
+
+    @pytest.mark.parametrize("cache", ["missing", "expired", "different_client"])
+    def test_acquires_token_before_first_request_with_renewal_disabled(
+        self, httpx2_mock, mock_asset, cached_token, cache
+    ):
+        if cache == "expired":
+            cached_token({"expires_at": time.time() - 60})
+        elif cache == "different_client":
+            cached_token(client_id="old-client")
+        httpx2_mock.post(mock_asset.token_endpoint).respond(
+            200, json={"access_token": "token-b"}
+        )
+        httpx2_mock.get(self.resource_url).respond(401)
+        auth = create_oauth_auth(
+            mock_asset, grant_type=OAuthGrantType.CLIENT_CREDENTIALS, auto_refresh=False
+        )
+        with httpx2.Client(auth=auth) as client:
+            assert client.get(self.resource_url).status_code == 401
+
+        token_call, resource_call = httpx2_mock.calls
+        assert token_call.request.url == mock_asset.token_endpoint
+        assert resource_call.request.url == self.resource_url
+        assert resource_call.request.headers["Authorization"] == "Bearer token-b"
+        assert (
+            mock_asset.auth_state.get_all()["oauth"]["client_id"]
+            == mock_asset.client_id
+        )
+
+    @pytest.mark.parametrize("replay_status", [200, 401])
+    def test_replays_once_and_persists_replacement(
+        self, httpx2_mock, mock_asset, cached_token, replay_status
+    ):
+        cached_token({"expires_at": time.time() + 3600})
+        resource = httpx2_mock.post(url__startswith=self.resource_url)
+        resource.mock(
+            side_effect=[MockResponse(401), MockResponse(replay_status, text="replay")]
+        )
+        httpx2_mock.post(mock_asset.token_endpoint).respond(
+            200, json={"access_token": "token-b"}
+        )
+        with create_oauth_client(
+            mock_asset, grant_type=OAuthGrantType.CLIENT_CREDENTIALS
+        ) as client:
+            response = client.post(
+                self.resource_url,
+                params=[("tag", "one"), ("tag", "two")],
+                json={"data": []},
+                headers={"x-request-id": "request-id", "x-fixture": "present"},
+            )
+
+        assert response.status_code == replay_status
+        assert response.text == "replay"
+        first, renewal, replay = (call.request for call in httpx2_mock.calls)
+        assert renewal.url == mock_asset.token_endpoint
+        assert parse_qs(renewal.content.decode()) == {
+            "grant_type": ["client_credentials"],
+            "client_id": [mock_asset.client_id],
+            "client_secret": [mock_asset.client_secret],
+        }
+        assert first.headers["Authorization"] == "Bearer token-a"
+        assert replay.headers["Authorization"] == "Bearer token-b"
+        assert first.url == replay.url == f"{self.resource_url}?tag=one&tag=two"
+        assert first.method == replay.method == "POST"
+        assert first.content == replay.content == b'{"data":[]}'
+        assert (
+            first.headers["x-request-id"]
+            == replay.headers["x-request-id"]
+            == "request-id"
+        )
+        assert first.headers["x-fixture"] == replay.headers["x-fixture"] == "present"
+        assert (
+            mock_asset.auth_state.get_all()["oauth"]["token"]["access_token"]
+            == "token-b"
+        )
+
+        route = httpx2_mock.get(self.resource_url).respond(200)
+        with create_oauth_client(
+            mock_asset, grant_type=OAuthGrantType.CLIENT_CREDENTIALS
+        ) as client:
+            assert client.get(self.resource_url).status_code == 200
+        assert route.calls.last.request.headers["Authorization"] == "Bearer token-b"
+        assert len(httpx2_mock.calls) == 4
+
+    @pytest.mark.parametrize(("status", "auto_refresh"), [(403, True), (401, False)])
+    def test_returns_original_response_without_renewal(
+        self, httpx2_mock, mock_asset, cached_token, status, auto_refresh
+    ):
+        cached_token()
+        httpx2_mock.get(self.resource_url).respond(status)
+        with create_oauth_client(
+            mock_asset,
+            grant_type=OAuthGrantType.CLIENT_CREDENTIALS,
+            auto_refresh=auto_refresh,
+        ) as client:
+            assert client.get(self.resource_url).status_code == status
+        assert len(httpx2_mock.calls) == 1
+
+    def test_one_shot_body_is_sent_once(self, httpx2_mock, mock_asset, cached_token):
+        cached_token()
+        route = httpx2_mock.post(self.resource_url).respond(401, text="original")
+        with create_oauth_client(
+            mock_asset, grant_type=OAuthGrantType.CLIENT_CREDENTIALS, auto_refresh=True
+        ) as client:
+            response = client.post(
+                self.resource_url, content=iter([b"part 1", b"part 2"])
+            )
+        assert response.status_code == 401
+        assert response.text == "original"
+        assert route.calls.last.request.content == b"part 1part 2"
+        assert len(httpx2_mock.calls) == 1
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            MockResponse(400, json={"error_description": "test_client_secret token-a"}),
+            MockResponse(200, text="test_client_secret token-a"),
+            MockResponse(200, json={"scope": "test_client_secret token-a"}),
+            MockResponse(200, json={"access_token": ""}),
+            httpx2.ConnectError("test_client_secret token-a"),
+        ],
+    )
+    def test_failed_renewal_does_not_replay_or_expose_secrets(
+        self, httpx2_mock, mock_asset, cached_token, failure
+    ):
+        cached_token()
+        httpx2_mock.get(self.resource_url).respond(401)
+        httpx2_mock.post(mock_asset.token_endpoint).mock(side_effect=[failure])
+        with (
+            create_oauth_client(
+                mock_asset, grant_type=OAuthGrantType.CLIENT_CREDENTIALS
+            ) as client,
+            pytest.raises(OAuthClientError) as exc,
+        ):
+            client.get(self.resource_url)
+
+        assert [str(call.request.url) for call in httpx2_mock.calls] == [
+            self.resource_url,
+            mock_asset.token_endpoint,
+        ]
+        assert (
+            mock_asset.auth_state.get_all()["oauth"]["token"]["access_token"]
+            == "token-a"
+        )
+        traceback_text = "".join(traceback.format_exception(exc.value))
+        assert mock_asset.client_secret not in traceback_text
+        assert "token-a" not in traceback_text
+
+    @pytest.mark.parametrize("verify", [None, True, False, "context"])
+    def test_tls_policy_reaches_both_clients(self, mock_asset, monkeypatch, verify):
+        client_class = httpx2.Client
+        verification_by_url = []
+        token_url = "https://oauth.example.com/custom/token"
+
+        def make_client(**kwargs):
+            def respond(request):
+                verification_by_url.append((str(request.url), kwargs["verify"]))
+                if request.url == token_url:
+                    return httpx2.Response(200, json={"access_token": "token-b"})
+                return httpx2.Response(200)
+
+            return client_class(transport=httpx2.MockTransport(respond), **kwargs)
+
+        monkeypatch.setattr(httpx2, "Client", make_client)
+        if verify == "context":
+            verify = ssl.create_default_context()
+        options = {} if verify is None else {"verify": verify}
+        with create_oauth_client(
+            mock_asset,
+            grant_type=OAuthGrantType.CLIENT_CREDENTIALS,
+            token_endpoint=token_url,
+            **options,
+        ) as client:
+            assert client.get(self.resource_url).status_code == 200
+
+        expected = True if verify is None else verify
+        assert verification_by_url == [
+            (token_url, expected),
+            (self.resource_url, expected),
+        ]
+
+    def test_default_grant_still_uses_refresh_token(
+        self, httpx2_mock, mock_asset, cached_token
+    ):
+        cached_token({"refresh_token": "refresh-a"})
+        httpx2_mock.get(self.resource_url).mock(
+            side_effect=[MockResponse(401), MockResponse(200)]
+        )
+        route = httpx2_mock.post(mock_asset.token_endpoint).respond(
+            200, json={"access_token": "token-b"}
+        )
+        with create_oauth_client(mock_asset) as client:
+            assert client.get(self.resource_url).status_code == 200
+        form = parse_qs(route.calls.last.request.content.decode())
+        assert form["grant_type"] == ["refresh_token"]
+        assert form["refresh_token"] == ["refresh-a"]
+        assert len(httpx2_mock.calls) == 3
 
 
 class TestCreateOAuthCallbackHandler:

@@ -8,6 +8,7 @@ __lazy_modules__ = {
     "soar_sdk.asset_state",
     "soar_sdk.auth.models",
     "soar_sdk.logging",
+    "ssl",
     "typing",
     "urllib.parse",
     "uuid",
@@ -36,6 +37,8 @@ from soar_sdk.auth.models import (
 from soar_sdk.logging import getLogger
 
 if TYPE_CHECKING:
+    from ssl import SSLContext
+
     from soar_sdk.asset_state import AssetState
 
 logger = getLogger()
@@ -70,7 +73,7 @@ class SOARAssetOAuthClient:
         auth_state: AssetState,
         *,
         http_client: httpx2.Client | None = None,
-        verify_ssl: bool = True,
+        verify_ssl: bool | str | SSLContext = True,
         timeout: float = 30.0,
     ) -> None:
         self._config = config
@@ -343,21 +346,24 @@ class SOARAssetOAuthClient:
                 data=data,
                 timeout=self._timeout,
             )
-            response.raise_for_status()
-            token_data = response.json()
+        except (httpx2.RequestError, httpx2.InvalidURL):
+            raise OAuthClientError("Client credentials token request failed.") from None
 
-        except httpx2.HTTPStatusError as e:
-            error_detail = self._extract_error_detail(e.response)
+        if not response.is_success:
             raise OAuthClientError(
-                f"Client credentials token request failed: {error_detail}"
-            ) from e
+                f"Client credentials token request failed (HTTP {response.status_code})."
+            )
 
-        except httpx2.RequestError as e:
+        try:
+            token = OAuthToken.model_validate(response.json())
+        except ValueError:
             raise OAuthClientError(
-                f"Client credentials token request failed: {e}"
-            ) from e
-
-        token = OAuthToken.model_validate(token_data)
+                "The client credentials token response is invalid."
+            ) from None
+        if not token.access_token:
+            raise OAuthClientError(
+                "The client credentials token response is missing an access token."
+            )
         self._store_token(token)
 
         return token
