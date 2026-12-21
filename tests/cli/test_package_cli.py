@@ -12,6 +12,7 @@ import toml
 from typer.testing import CliRunner
 
 from soar_sdk import __version__
+from soar_sdk.cli.manifests.cli import manifests
 from soar_sdk.cli.package.cli import package
 from soar_sdk.cli.package.utils import (
     phantom_get_login_session,
@@ -390,6 +391,25 @@ def test_package_build_writes_manifest_wheel_paths(
         assert manifest_file is not None
 
         manifest = json.loads(manifest_file.read())
+
+    generated_path = tmp_path / "generated.json"
+    result = runner.invoke(manifests, ["create", str(generated_path), str(example_app)])
+    assert result.exit_code == 0, result.stdout
+    generated = json.loads(generated_path.read_text())
+    map_actions = [
+        action
+        for action in manifest["actions"]
+        if action.get("render", {}).get("type") == "map"
+    ]
+    assert {action["identifier"] for action in map_actions} == {
+        "geolocate_ip",
+        "geolocate_nested",
+    }
+    assert map_actions == [
+        action
+        for action in generated["actions"]
+        if action.get("render", {}).get("type") == "map"
+    ]
 
     expected_path = f"wheels/shared/{local_wheel}"
     assert manifest["packaged_by"] == f"splunk-soar-sdk {__version__}"
