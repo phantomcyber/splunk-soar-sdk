@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from respx import MockResponse
+from httpx2_respx import MockResponse
 
 from soar_sdk.abstract import SOARClient, SOARClientAuth
 from soar_sdk.action_results import ActionOutput, ActionResult
@@ -752,12 +752,12 @@ def test_create_soar_client_auth_token_object(auth_token_input):
     assert result.user_session_token == "example_token"
 
 
-def test_get_webhook_url(app_with_asset_webhook: App, httpx2_mock):
-    httpx2_mock.get(url__regex=r".*rest/system_info.*").respond(
+def test_get_webhook_url(app_with_asset_webhook: App, respx_mock):
+    respx_mock.get(url__regex=r".*rest/system_info.*").respond(
         200,
         json={"base_url": "https://soar.example.com/"},
     )
-    httpx2_mock.get(url__regex=r".*rest/feature_flag/webhooks.*").respond(
+    respx_mock.get(url__regex=r".*rest/feature_flag/webhooks.*").respond(
         200,
         json={"config": {"webhooks_port": 4500}},
     )
@@ -797,12 +797,16 @@ def test_get_webhook_url(app_with_asset_webhook: App, httpx2_mock):
     ],
 )
 def test_get_webhook_url_without_directory(
-    app_with_asset_webhook: App, httpx2_mock, config, app_name, expected_name
+    app_with_asset_webhook: App, respx_mock, config, app_name, expected_name
 ):
     app_with_asset_webhook.app_meta_info["name"] = app_name
-    httpx2_mock.get(url__regex=r".*rest/system_info.*").respond(
+    respx_mock.get(url__regex=r".*rest/system_info.*").respond(
         200,
         json={"base_url": "https://soar.example.com"},
+    )
+    respx_mock.get(url__regex=r".*rest/feature_flag/webhooks.*").respond(
+        200,
+        json={"config": {}},
     )
 
     app_with_asset_webhook.soar_client.update_client(
@@ -829,12 +833,16 @@ def test_get_webhook_url_without_directory(
 @pytest.mark.parametrize("config", [{}, None])
 @pytest.mark.parametrize("app_name", ["", "!!!"])
 def test_get_webhook_url_without_directory_rejects_unnormalizable_name(
-    app_with_asset_webhook: App, httpx2_mock, config, app_name
+    app_with_asset_webhook: App, respx_mock, config, app_name
 ):
     app_with_asset_webhook.app_meta_info["name"] = app_name
-    httpx2_mock.get(url__regex=r".*rest/system_info.*").respond(
+    respx_mock.get(url__regex=r".*rest/system_info.*").respond(
         200,
         json={"base_url": "https://soar.example.com"},
+    )
+    respx_mock.get(url__regex=r".*rest/feature_flag/webhooks.*").respond(
+        200,
+        json={"config": {}},
     )
     app_with_asset_webhook.soar_client.update_client(
         SOARClientAuth(base_url="https://soar.example.com"),
@@ -868,12 +876,16 @@ def test_get_webhook_url_without_directory_rejects_unnormalizable_name(
     ],
 )
 def test_get_webhook_url_known_directory_ignores_unnormalizable_name(
-    app_with_asset_webhook: App, httpx2_mock, app_name, config, expected_directory
+    app_with_asset_webhook: App, respx_mock, app_name, config, expected_directory
 ):
     app_with_asset_webhook.app_meta_info["name"] = app_name
-    httpx2_mock.get(url__regex=r".*rest/system_info.*").respond(
+    respx_mock.get(url__regex=r".*rest/system_info.*").respond(
         200,
         json={"base_url": "https://soar.example.com"},
+    )
+    respx_mock.get(url__regex=r".*rest/feature_flag/webhooks.*").respond(
+        200,
+        json={"config": {}},
     )
     app_with_asset_webhook.soar_client.update_client(
         SOARClientAuth(base_url="https://soar.example.com"),

@@ -9,6 +9,7 @@ __lazy_modules__ = {
     "soar_sdk.exceptions",
     "soar_sdk.logging",
     "soar_sdk.meta.actions",
+    "soar_sdk.models.container",
     "soar_sdk.params",
     "soar_sdk.types",
     "typing",
@@ -30,20 +31,74 @@ from soar_sdk.types import Action, action_protocol
 
 if TYPE_CHECKING:
     from soar_sdk.app import App
+    from soar_sdk.models.container import OnPollArtifactPolicy
+
+
+def _save_artifact_batch(
+    artifacts: list[dict],
+    save_artifacts: Callable,
+) -> None:
+    save_result = save_artifacts(artifacts)
+    if save_result is not None and not save_result[0]:
+        raise ActionFailure(f"Failed to save artifacts: {save_result[1]}")
+
+
+def _save_complete_artifact_batch(
+    artifacts: list[dict],
+    policy: "OnPollArtifactPolicy",
+    save_artifacts: Callable,
+) -> None:
+    # An explicitly suppressed artifact can still be saved before the trigger.
+    trigger = (
+        next(
+            (
+                i
+                for i in range(len(artifacts) - 1, -1, -1)
+                if artifacts[i].get("run_automation") is not False
+            ),
+            None,
+        )
+        if policy.run_automation
+        else None
+    )
+
+    preceding = [
+        {**artifact, "run_automation": False}
+        for i, artifact in enumerate(artifacts)
+        if i != trigger
+    ]
+    # Phantom can partially accept a bulk write. Wait for that response before
+    # sending the artifact that starts automation.
+    if preceding:
+        _save_artifact_batch(preceding, save_artifacts)
+    if trigger is not None:
+        _save_artifact_batch(
+            [{**artifacts[trigger], "run_automation": True}], save_artifacts
+        )
 
 
 def _flush_artifact_buffer(
     artifact_buffer: list[dict],
-    save_artifacts: Any,  # noqa: ANN401
+    save_artifacts: Callable,
     logger: Any,  # noqa: ANN401
+    policy: "OnPollArtifactPolicy | None" = None,
 ) -> None:
+    if policy is not None and len(artifact_buffer) != policy.expected_count:
+        logger.warning(
+            "Skipping incomplete artifact batch (expected %d, received %d)",
+            policy.expected_count,
+            len(artifact_buffer),
+        )
+        artifact_buffer.clear()
+        return
     if not artifact_buffer:
         return
-    if "run_automation" not in artifact_buffer[-1]:
-        artifact_buffer[-1]["run_automation"] = True
-    save_result = save_artifacts(artifact_buffer.copy())
-    if save_result is not None and not save_result[0]:
-        raise ActionFailure(f"Failed to save artifacts: {save_result[1]}")
+    if policy is None:
+        if "run_automation" not in artifact_buffer[-1]:
+            artifact_buffer[-1]["run_automation"] = True
+        _save_artifact_batch(artifact_buffer.copy(), save_artifacts)
+    else:
+        _save_complete_artifact_batch(artifact_buffer, policy, save_artifacts)
     for a in artifact_buffer:
         logger.info(f"Added artifact: {a.get('name', 'Unnamed artifact')}")
     artifact_buffer.clear()
@@ -139,6 +194,7 @@ class OnPollDecorator:
                 # Buffer artifacts per container so we can set run_automation=True
                 # on the last one before flushing to SOAR.
                 artifact_buffer: list[dict] = []
+                artifact_policy = None
 
                 for item in result:
                     # Check if the item is a Container
@@ -147,10 +203,14 @@ class OnPollDecorator:
                             artifact_buffer,
                             self.app.actions_manager.save_artifacts,
                             logger,
+                            artifact_policy,
                         )
 
                         # TODO: Change save_container for incorporation with container.create()
                         container = item.to_dict()  # Convert for saving
+                        artifact_policy = item.on_poll_artifact_policy
+                        if artifact_policy is not None:
+                            container["run_automation"] = False
                         ret_val, message, cid = self.app.actions_manager.save_container(
                             container
                         )
@@ -210,6 +270,7 @@ class OnPollDecorator:
                     artifact_buffer,
                     self.app.actions_manager.save_artifacts,
                     logger,
+                    artifact_policy,
                 )
 
                 if owns_state_transaction:

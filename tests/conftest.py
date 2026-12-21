@@ -36,6 +36,19 @@ PT_BINARY = 0x0102
 PT_LONG = 0x0003
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Give every test without a respx marker a router that fails on unused routes.
+
+    The respx_mock fixture builds a fresh router, with assert_all_called=True, only for
+    a test that carries the marker. Any other test gets the global router, which skips
+    that check, so a test could pass with a route it never calls. A test that sets the
+    marker itself keeps its own settings.
+    """
+    for item in items:
+        if item.get_closest_marker("respx") is None:
+            item.add_marker(pytest.mark.respx(assert_all_called=True))
+
+
 def _make_prop_entry(prop_id, prop_type):
     tag = struct.pack("<HH", prop_type, prop_id)
     flags = struct.pack("<I", 0x00000006)
@@ -466,10 +479,10 @@ def fake_uv_lockfile(fake_wheel) -> UvLock:
 
 
 @pytest.fixture
-def wheel_resp_mock(httpx2_mock):
+def wheel_resp_mock(respx_mock):
     """Fixture that automatically mocks requests to download wheels. Useful for keeping tests for package builds fast and reliable."""
     # Create the mock route for wheel downloads
-    mock_route = httpx2_mock.get(url__regex=r".+/.+\.whl")
+    mock_route = respx_mock.get(url__regex=r".+/.+\.whl")
     mock_route.respond(content=b"dummy wheel content")
 
     # Provide the mock route to the test so it can make assertions
@@ -477,10 +490,10 @@ def wheel_resp_mock(httpx2_mock):
 
 
 @pytest.fixture
-def sdist_resp_mock(httpx2_mock):
+def sdist_resp_mock(respx_mock):
     """Fixture that automatically mocks requests to download source distributions. Useful for keeping tests for package builds fast and reliable."""
     # Create the mock route for source distribution downloads
-    mock_route = httpx2_mock.get(url__regex=r".+/.+\.tar\.gz")
+    mock_route = respx_mock.get(url__regex=r".+/.+\.tar\.gz")
 
     with Path("tests/test_assets/splunk-sdk-2.1.0.tar.gz").open("rb") as f:
         mock_route.respond(content=f.read())
@@ -509,25 +522,25 @@ def sdist_build_mock():
 
 
 @pytest.fixture
-def mock_install_client(httpx2_mock):
+def mock_install_client(respx_mock):
     """Fixture to mock requests.Session."""
     # Mock the home page GET request for CSRF token
-    httpx2_mock.get("/").respond(
+    respx_mock.get("/").respond(
         cookies={"csrftoken": "fake_csrf_token"}, status_code=200
     )
 
-    httpx2_mock.get("login").respond(
+    respx_mock.get("login").respond(
         cookies={"csrftoken": "mocked_csrf_token"}, status_code=200
     )
 
-    httpx2_mock.post("login").respond(
+    respx_mock.post("login").respond(
         cookies={"csrftoken": "fake_csrf_token", "sessionid": "fake_session_id"},
         status_code=200,
     )
 
     # Mock the POST request for app upload at /app_install
-    httpx2_mock.post("app_install").respond(json={"status": "success"}, status_code=201)
-    return httpx2_mock
+    respx_mock.post("app_install").respond(json={"status": "success"}, status_code=201)
+    return respx_mock
 
 
 @pytest.fixture
@@ -558,18 +571,18 @@ def soar_client_auth_token() -> SOARClientAuth:
 
 
 @pytest.fixture
-def mock_post_artifact(httpx2_mock):
+def mock_post_artifact(respx_mock):
     """Fixture to mock POST requests to create artifacts."""
-    mock_route = httpx2_mock.post(re.compile(r".*/rest/artifact/?$")).respond(
+    mock_route = respx_mock.post(re.compile(r".*/rest/artifact/?$")).respond(
         201, json={"message": "Mocked artifact created", "id": 1}
     )
     return mock_route
 
 
 @pytest.fixture
-def mock_get_any_soar_call(httpx2_mock):
+def mock_get_any_soar_call(respx_mock):
     """Fixture to mock GET requests to any SOAR endpoint."""
-    mock_route = httpx2_mock.get(re.compile(r".*")).respond(
+    mock_route = respx_mock.get(re.compile(r".*")).respond(
         200,
         json={"message": "Mocked GET response"},
         headers={"Set-Cookie": "csrftoken=mocked_csrf_token; Path=/; HttpOnly"},
@@ -578,18 +591,18 @@ def mock_get_any_soar_call(httpx2_mock):
 
 
 @pytest.fixture
-def mock_put_any_call(httpx2_mock):
+def mock_put_any_call(respx_mock):
     """Fixture to mock PUT requests to any SOAR endpoint."""
-    mock_route = httpx2_mock.put(re.compile(r".*")).respond(
+    mock_route = respx_mock.put(re.compile(r".*")).respond(
         200, json={"message": "Mocked PUT response"}
     )
     return mock_route
 
 
 @pytest.fixture
-def mock_post_any_soar_call(httpx2_mock):
+def mock_post_any_soar_call(respx_mock):
     """Fixture to mock POST requests to any SOAR endpoint."""
-    mock_route = httpx2_mock.post(re.compile(r".*")).respond(
+    mock_route = respx_mock.post(re.compile(r".*")).respond(
         200,
         json={"message": "Mocked POST response"},
         headers={"Set-Cookie": "sessionid=mocked_session_id; Path=/; HttpOnly"},
@@ -598,9 +611,9 @@ def mock_post_any_soar_call(httpx2_mock):
 
 
 @pytest.fixture
-def mock_delete_any_soar_call(httpx2_mock):
+def mock_delete_any_soar_call(respx_mock):
     """Fixture to mock DELETE requests to any SOAR endpoint."""
-    mock_route = httpx2_mock.delete(re.compile(r".*")).respond(
+    mock_route = respx_mock.delete(re.compile(r".*")).respond(
         200,
         json={"message": "Mocked Deleted response"},
         headers={"Set-Cookie": "sessionid=mocked_session_id; Path=/; HttpOnly"},
@@ -609,27 +622,27 @@ def mock_delete_any_soar_call(httpx2_mock):
 
 
 @pytest.fixture
-def mock_post_container(httpx2_mock):
+def mock_post_container(respx_mock):
     """Fixture to mock POST requests to create containers."""
-    mock_route = httpx2_mock.post(re.compile(r".*/rest/container/?$")).respond(
+    mock_route = respx_mock.post(re.compile(r".*/rest/container/?$")).respond(
         201, json={"message": "Mocked container created", "id": 1}
     )
     return mock_route
 
 
 @pytest.fixture
-def mock_delete_container(httpx2_mock):
+def mock_delete_container(respx_mock):
     """Fixture to mock DELETE requests to delete containers."""
-    mock_route = httpx2_mock.delete(re.compile(r".*/rest/container/\d+/?$")).respond(
+    mock_route = respx_mock.delete(re.compile(r".*/rest/container/\d+/?$")).respond(
         200, json={"message": "Container deleted"}
     )
     return mock_route
 
 
 @pytest.fixture
-def mock_post_vault(httpx2_mock):
+def mock_post_vault(respx_mock):
     """Fixture to mock POST requests to add attachments to vault."""
-    mock_route = httpx2_mock.post(
+    mock_route = respx_mock.post(
         re.compile(r".*/rest/container_attachment/?$")
     ).respond(
         201,
@@ -643,9 +656,9 @@ def mock_post_vault(httpx2_mock):
 
 
 @pytest.fixture
-def mock_get_vault(httpx2_mock):
+def mock_get_vault(respx_mock):
     """Fixture to mock GET requests to retrieve attachments from vault."""
-    mock_route = httpx2_mock.get(re.compile(r".*/rest/container_attachment.*")).respond(
+    mock_route = respx_mock.get(re.compile(r".*/rest/container_attachment.*")).respond(
         201,
         json={
             "message": "Retrieved attachment",
@@ -685,9 +698,9 @@ def mock_get_vault(httpx2_mock):
 
 
 @pytest.fixture
-def mock_delete_vault(httpx2_mock):
+def mock_delete_vault(respx_mock):
     """Fixture to mock DELETE requests to remove attachments from vault."""
-    mock_route = httpx2_mock.delete(
+    mock_route = respx_mock.delete(
         re.compile(r".*/rest/container_attachment.*")
     ).respond(200, json={"message": "Attachment deleted", "id": 1})
 

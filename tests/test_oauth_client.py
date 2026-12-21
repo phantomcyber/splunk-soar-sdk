@@ -5,7 +5,7 @@ from urllib.parse import parse_qs
 
 import httpx2
 import pytest
-from respx import MockResponse
+from httpx2_respx import MockResponse
 
 from soar_sdk.auth import OAuthBearerAuth, OAuthGrantType
 from soar_sdk.auth.client import (
@@ -97,10 +97,10 @@ class TestPasswordGrant:
         ],
     )
     def test_exchange_and_refresh_authentication(
-        self, httpx2_mock, make_client, auth_override, in_body
+        self, respx_mock, make_client, auth_override, in_body
     ):
         client = make_client(scope=["read", "write"], **auth_override)
-        endpoint = httpx2_mock.post(self.token_endpoint).mock(
+        endpoint = respx_mock.post(self.token_endpoint).mock(
             side_effect=[
                 MockResponse(
                     200, json={"access_token": "initial", "refresh_token": "saved"}
@@ -149,9 +149,9 @@ class TestPasswordGrant:
 
     @pytest.mark.parametrize("expires_in", [0, 3600])
     def test_bearer_auth_refreshes_after_enrollment(
-        self, httpx2_mock, make_client, expires_in
+        self, respx_mock, make_client, expires_in
     ):
-        endpoint = httpx2_mock.post(self.token_endpoint).mock(
+        endpoint = respx_mock.post(self.token_endpoint).mock(
             side_effect=[
                 MockResponse(
                     200,
@@ -164,7 +164,7 @@ class TestPasswordGrant:
                 MockResponse(200, json={"access_token": "renewed"}),
             ]
         )
-        api = httpx2_mock.get("https://api.example.com/resource")
+        api = respx_mock.get("https://api.example.com/resource")
         if expires_in:
             api.mock(side_effect=[MockResponse(401), MockResponse(200)])
         else:
@@ -182,9 +182,9 @@ class TestPasswordGrant:
         assert b"grant_type=refresh_token" in endpoint.calls.last.request.content
 
     def test_failed_refresh_allows_explicit_reacquisition(
-        self, httpx2_mock, make_client
+        self, respx_mock, make_client
     ):
-        endpoint = httpx2_mock.post(self.token_endpoint).mock(
+        endpoint = respx_mock.post(self.token_endpoint).mock(
             side_effect=[
                 MockResponse(
                     200,
@@ -211,11 +211,11 @@ class TestPasswordGrant:
         assert client.get_valid_token().refresh_token is None
 
     def test_state_is_separate_and_contains_only_token_data(
-        self, httpx2_mock, make_client, mock_auth_state, oauth_client
+        self, respx_mock, make_client, mock_auth_state, oauth_client
     ):
         existing_state = {"token": {"access_token": "other"}}
         mock_auth_state.put_all({"oauth": existing_state})
-        httpx2_mock.post(self.token_endpoint).respond(
+        respx_mock.post(self.token_endpoint).respond(
             200,
             json={
                 "access_token": "password-grant-token",
@@ -241,9 +241,9 @@ class TestPasswordGrant:
         }
 
     def test_client_credentials_preserves_stored_password_token(
-        self, httpx2_mock, make_client
+        self, respx_mock, make_client
     ):
-        endpoint = httpx2_mock.post(self.token_endpoint).mock(
+        endpoint = respx_mock.post(self.token_endpoint).mock(
             side_effect=[
                 MockResponse(
                     200, json={"access_token": "initial", "refresh_token": "saved"}
@@ -267,8 +267,8 @@ class TestPasswordGrant:
             {"token_endpoint": "https://other.example.com/token"},
         ],
     )
-    def test_cache_binding(self, httpx2_mock, make_client, changed):
-        httpx2_mock.post(self.token_endpoint).respond(
+    def test_cache_binding(self, respx_mock, make_client, changed):
+        respx_mock.post(self.token_endpoint).respond(
             200,
             json={"access_token": "initial", "refresh_token": "saved", "expires_in": 0},
         )
@@ -279,7 +279,7 @@ class TestPasswordGrant:
         ):
             client.get_valid_token()
         assert client.get_stored_token() is None
-        assert len(httpx2_mock.calls) == 1
+        assert len(respx_mock.calls) == 1
 
     @pytest.mark.parametrize(
         "config, message",
@@ -308,28 +308,28 @@ class TestPasswordGrant:
         ],
     )
     def test_rejects_invalid_configuration_before_sending(
-        self, httpx2_mock, make_client, config, message
+        self, respx_mock, make_client, config, message
     ):
         with pytest.raises(OAuthClientError, match=message):
             self.enroll(make_client(**config))
-        assert not httpx2_mock.calls
+        assert not respx_mock.calls
 
     @pytest.mark.parametrize(
         "username,password", [("", "test password"), ("test user", "")]
     )
     def test_requires_resource_owner_credentials(
-        self, httpx2_mock, make_client, username, password
+        self, respx_mock, make_client, username, password
     ):
         with pytest.raises(OAuthClientError, match="requires a username and password"):
             make_client().fetch_token_with_password(
                 username=username, password=password
             )
-        assert not httpx2_mock.calls
+        assert not respx_mock.calls
 
     def test_does_not_follow_redirects_or_inherit_client_auth(
-        self, httpx2_mock, make_client
+        self, respx_mock, make_client
     ):
-        endpoint = httpx2_mock.post(self.token_endpoint).respond(
+        endpoint = respx_mock.post(self.token_endpoint).respond(
             307, headers={"Location": "https://other.example.com/token"}
         )
         with httpx2.Client(
@@ -342,7 +342,7 @@ class TestPasswordGrant:
             )
             with pytest.raises(OAuthClientError, match=r"HTTP 307\)"):
                 self.enroll(client)
-        assert len(httpx2_mock.calls) == 1
+        assert len(respx_mock.calls) == 1
         assert "Authorization" not in endpoint.calls.last.request.headers
 
     @pytest.mark.parametrize(
@@ -357,9 +357,9 @@ class TestPasswordGrant:
         ],
     )
     def test_failed_exchange_keeps_state_and_sanitizes_error(
-        self, httpx2_mock, make_client, mock_auth_state, failure
+        self, respx_mock, make_client, mock_auth_state, failure
     ):
-        httpx2_mock.post(self.token_endpoint).mock(
+        respx_mock.post(self.token_endpoint).mock(
             side_effect=[
                 MockResponse(200, json={"access_token": "initial"}),
                 failure,
@@ -530,7 +530,7 @@ class TestGetValidToken:
             oauth_client.get_valid_token(auto_refresh=False)
 
     def test_get_valid_token_auto_refreshes(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -545,7 +545,7 @@ class TestGetValidToken:
             }
         )
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={
                 "access_token": "new_token",
@@ -558,8 +558,8 @@ class TestGetValidToken:
 
 
 class TestRefreshToken:
-    def test_refresh_token_success(self, httpx2_mock, oauth_client, mock_auth_state):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_refresh_token_success(self, respx_mock, oauth_client, mock_auth_state):
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={
                 "access_token": "refreshed_token",
@@ -572,9 +572,9 @@ class TestRefreshToken:
         assert token.refresh_token == "old_refresh_token"
 
     def test_refresh_token_preserves_new_refresh_token(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={
                 "access_token": "refreshed_token",
@@ -586,8 +586,8 @@ class TestRefreshToken:
         token = oauth_client.refresh_token("old_refresh_token")
         assert token.refresh_token == "new_refresh_token"
 
-    def test_refresh_token_http_error(self, httpx2_mock, oauth_client):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_refresh_token_http_error(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").respond(
             400,
             json={"error": "invalid_grant", "error_description": "Token expired"},
         )
@@ -596,10 +596,8 @@ class TestRefreshToken:
             oauth_client.refresh_token("invalid_refresh_token")
         assert "Token expired" in str(exc_info.value)
 
-    def test_refresh_token_http_error_non_json_response(
-        self, httpx2_mock, oauth_client
-    ):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_refresh_token_http_error_non_json_response(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").respond(
             400, content=b"Bad Request - Invalid token"
         )
 
@@ -607,8 +605,8 @@ class TestRefreshToken:
             oauth_client.refresh_token("invalid_refresh_token")
         assert "Bad Request" in str(exc_info.value)
 
-    def test_refresh_token_network_error(self, httpx2_mock, oauth_client):
-        httpx2_mock.post("https://auth.example.com/token").mock(
+    def test_refresh_token_network_error(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").mock(
             side_effect=httpx2.ConnectError("Connection failed")
         )
 
@@ -618,8 +616,8 @@ class TestRefreshToken:
 
 
 class TestClientCredentialsFlow:
-    def test_fetch_token_with_client_credentials(self, httpx2_mock, oauth_client):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_fetch_token_with_client_credentials(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={
                 "access_token": "cc_token",
@@ -631,8 +629,8 @@ class TestClientCredentialsFlow:
         token = oauth_client.fetch_token_with_client_credentials()
         assert token.access_token == "cc_token"
 
-    def test_fetch_token_with_extra_params(self, httpx2_mock, oauth_client):
-        route = httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_fetch_token_with_extra_params(self, respx_mock, oauth_client):
+        route = respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "cc_token", "expires_in": 3600},
         )
@@ -644,14 +642,14 @@ class TestClientCredentialsFlow:
         request = route.calls.last.request
         assert b"resource=https" in request.content
 
-    def test_fetch_token_without_client_secret(self, httpx2_mock, mock_auth_state):
+    def test_fetch_token_without_client_secret(self, respx_mock, mock_auth_state):
         config = OAuthConfig(
             client_id="test_client",
             token_endpoint="https://auth.example.com/token",
         )
         client = SOARAssetOAuthClient(config, mock_auth_state)
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )
@@ -659,8 +657,8 @@ class TestClientCredentialsFlow:
         token = client.fetch_token_with_client_credentials()
         assert token.access_token == "token"
 
-    def test_fetch_token_http_error(self, httpx2_mock, oauth_client):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_fetch_token_http_error(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").respond(
             401,
             json={"error": "invalid_client"},
         )
@@ -669,8 +667,8 @@ class TestClientCredentialsFlow:
             oauth_client.fetch_token_with_client_credentials()
         assert "failed" in str(exc_info.value)
 
-    def test_fetch_token_network_error(self, httpx2_mock, oauth_client):
-        httpx2_mock.post("https://auth.example.com/token").mock(
+    def test_fetch_token_network_error(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").mock(
             side_effect=httpx2.ConnectError("Connection refused")
         )
 
@@ -751,9 +749,9 @@ class TestAuthorizationCodeFlow:
         assert "scope" not in url
 
     def test_fetch_token_with_authorization_code(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={
                 "access_token": "auth_code_token",
@@ -765,8 +763,8 @@ class TestAuthorizationCodeFlow:
         token = oauth_client.fetch_token_with_authorization_code("auth_code_123")
         assert token.access_token == "auth_code_token"
 
-    def test_fetch_token_with_code_verifier(self, httpx2_mock, oauth_client):
-        route = httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_fetch_token_with_code_verifier(self, respx_mock, oauth_client):
+        route = respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )
@@ -779,11 +777,11 @@ class TestAuthorizationCodeFlow:
         assert b"code_verifier=verifier_value" in request.content
 
     def test_fetch_token_retrieves_code_verifier_from_session(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         oauth_client.create_authorization_url("asset-123", use_pkce=True)
 
-        route = httpx2_mock.post("https://auth.example.com/token").respond(
+        route = respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )
@@ -794,11 +792,11 @@ class TestAuthorizationCodeFlow:
         assert b"code_verifier=" in request.content
 
     def test_fetch_token_clears_session(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         oauth_client.create_authorization_url("asset-123")
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )
@@ -808,7 +806,7 @@ class TestAuthorizationCodeFlow:
         state = oauth_client._load_state()
         assert state.session is None
 
-    def test_fetch_token_without_redirect_uri(self, httpx2_mock, mock_auth_state):
+    def test_fetch_token_without_redirect_uri(self, respx_mock, mock_auth_state):
         config = OAuthConfig(
             client_id="test_client",
             client_secret="test_secret",
@@ -817,7 +815,7 @@ class TestAuthorizationCodeFlow:
         )
         client = SOARAssetOAuthClient(config, mock_auth_state)
 
-        route = httpx2_mock.post("https://auth.example.com/token").respond(
+        route = respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )
@@ -827,8 +825,8 @@ class TestAuthorizationCodeFlow:
         request = route.calls.last.request
         assert b"redirect_uri" not in request.content
 
-    def test_fetch_token_http_error_auth_code(self, httpx2_mock, oauth_client):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_fetch_token_http_error_auth_code(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").respond(
             400,
             json={"error": "invalid_grant", "error_description": "Code expired"},
         )
@@ -837,8 +835,8 @@ class TestAuthorizationCodeFlow:
             oauth_client.fetch_token_with_authorization_code("expired_code")
         assert "Code expired" in str(exc_info.value)
 
-    def test_fetch_token_network_error_auth_code(self, httpx2_mock, oauth_client):
-        httpx2_mock.post("https://auth.example.com/token").mock(
+    def test_fetch_token_network_error_auth_code(self, respx_mock, oauth_client):
+        respx_mock.post("https://auth.example.com/token").mock(
             side_effect=httpx2.ConnectError("Connection refused")
         )
 
@@ -848,10 +846,10 @@ class TestAuthorizationCodeFlow:
 
 
 class TestHandleAuthorizationCallback:
-    def test_handle_callback_success(self, httpx2_mock, oauth_client, mock_auth_state):
+    def test_handle_callback_success(self, respx_mock, oauth_client, mock_auth_state):
         oauth_client.create_authorization_url("asset-123")
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "callback_token", "expires_in": 3600},
         )

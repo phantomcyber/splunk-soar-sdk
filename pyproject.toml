@@ -1,6 +1,6 @@
 [project]
 name = "splunk-soar-sdk"
-version = "10.1.0"
+version = "10.1.1"
 description = "The official framework for developing and testing Splunk SOAR Apps"
 readme = "README.md"
 requires-python = ">=3.13, <3.16, !=3.14.*"
@@ -84,6 +84,7 @@ packages = ["src/soar_sdk"]
 [dependency-groups]
 dev = [
     "coverage>=7.6.7,<8",
+    "httpx2-respx>=1.2.1,<2",
     "ipdb>=0.13.13,<1",
     "ipython>=8.18.1,<9",
     "jsonschema>=4.23,<5",
@@ -93,12 +94,10 @@ dev = [
     "pytest>=9.1.1,<10",
     "pytest-asyncio>=0.23.8",
     "pytest-cov>=5,<6",
-    "pytest-httpx2>=1.0.0,<2",
     "pytest-mock>=3.14.0,<4",
     "pytest-rerunfailures>=15.0,<16",
     "pytest-watcher>=0.4.3",
     "pytest-xdist>=3.6.1",
-    "respx>=0.23.1,<0.24",
     "ruff>=0.7.4,<1",
     "tomlkit>=0.13.2",
     "ty>=0.0.23",

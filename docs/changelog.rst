@@ -12,6 +12,13 @@ bugfix.
 .. dropdown:: SDK 10
    :open:
 
+   .. rubric:: 10.1.1 (2026-12-15)
+
+   * Fix: Pass the action name and app run ID to Vault when saving email
+     attachments so ingestion can create Vault artifacts.
+
+   * Fix: Run email ingestion automation once after all artifacts and attachments are saved. Set ``run_automation`` to ``False`` in the email processor configuration to suppress it.
+
    .. rubric:: 10.1.0 (2026-12-11)
 
    * Feature: Add opt-in OAuth password-grant support for connectors that integrate with legacy providers.
