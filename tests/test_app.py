@@ -2,6 +2,7 @@ import ctypes
 import io
 import json
 import os
+from collections.abc import Generator, Iterator
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -17,7 +18,9 @@ from soar_sdk.asset import AssetField, BaseAsset
 from soar_sdk.compat import PythonVersion
 from soar_sdk.crypto import encrypt
 from soar_sdk.input_spec import AppConfig, InputSpecification
-from soar_sdk.params import Params
+from soar_sdk.models.container import Container
+from soar_sdk.models.finding import Finding
+from soar_sdk.params import OnESPollParams, OnPollParams, Params
 from soar_sdk.shims.phantom.encryption_helper import encryption_helper
 from soar_sdk.shims.phantom_common.app_interface.app_interface import SoarRestClient
 from soar_sdk.webhooks.models import WebhookRequest, WebhookResponse
@@ -113,6 +116,148 @@ def test_handle(example_app: App, simple_action_input: InputSpecification):
     # Ensure that the encrypted asset configs get decrypted correctly
     assert example_app._raw_asset_config.get("client_id") == "test_client_id"
     assert example_app._raw_asset_config.get("client_secret") == "test_client_secret"
+
+
+@pytest.mark.parametrize(
+    ("connector_run_id", "action", "metadata", "expected_metadata"),
+    [
+        (
+            789,
+            "upload evidence",
+            None,
+            {"app_run_id": 789, "action": "upload evidence"},
+        ),
+        (
+            789,
+            "upload evidence",
+            {"classification": "report", "action": "custom", "app_run_id": None},
+            {"classification": "report", "action": "custom", "app_run_id": 789},
+        ),
+        (
+            789,
+            "upload evidence",
+            {"app_run_id": "456", "action": "custom"},
+            {"app_run_id": "456", "action": "custom"},
+        ),
+        (789, None, {}, {"app_run_id": 789}),
+        (None, "upload evidence", None, None),
+        (0, "upload evidence", {}, {}),
+    ],
+)
+def test_vault_upload_metadata_uses_current_app_run(
+    simple_app: App,
+    simple_action_input: InputSpecification,
+    monkeypatch,
+    connector_run_id,
+    action,
+    metadata,
+    expected_metadata,
+):
+    original_metadata = metadata.copy() if metadata is not None else None
+    vault_backend = mock.Mock()
+    monkeypatch.setattr(simple_app.soar_client.vault, "phantom_vault", vault_backend)
+
+    @simple_app.action()
+    def upload_evidence(params: Params, soar: SOARClient) -> ActionOutput:
+        soar.vault.add_attachment(123, "/tmp/evidence.txt", "evidence.txt", metadata)
+        soar.vault.create_attachment(123, b"evidence", "evidence.txt", metadata)
+        return ActionOutput()
+
+    raw = simple_action_input.model_dump(exclude={"connector_run_id"})
+    raw.update(identifier="upload_evidence", action=action, action_run_id=123)
+    if connector_run_id is not None:
+        raw["connector_run_id"] = connector_run_id
+    simple_app.handle(json.dumps(raw))
+
+    vault_backend.add_attachment.assert_called_once_with(
+        123, "/tmp/evidence.txt", "evidence.txt", expected_metadata
+    )
+    vault_backend.create_attachment.assert_called_once_with(
+        123, b"evidence", "evidence.txt", expected_metadata
+    )
+    assert metadata == original_metadata
+
+    simple_app.soar_client.vault.create_attachment(123, b"local", "local.txt")
+    vault_backend.create_attachment.assert_called_with(123, b"local", "local.txt", None)
+
+
+@pytest.mark.parametrize("identifier", ["on_poll", "on_es_poll", "test_connectivity"])
+def test_vault_upload_ignores_poll_and_connectivity_run_ids(
+    simple_app: App,
+    simple_action_input: InputSpecification,
+    monkeypatch: pytest.MonkeyPatch,
+    identifier: str,
+) -> None:
+    vault_backend = mock.Mock()
+    monkeypatch.setattr(simple_app.soar_client.vault, "phantom_vault", vault_backend)
+    monkeypatch.setattr(simple_app.soar_client, "_get_es_finding_context", lambda: None)
+    asset_response = mock.Mock()
+    asset_response.json.return_value = {
+        "configuration": {"ingest": {"es_security_domain": "threat"}}
+    }
+    monkeypatch.setattr(
+        simple_app.soar_client, "get", mock.Mock(return_value=asset_response)
+    )
+
+    def upload_evidence(soar: SOARClient) -> None:
+        soar.vault.create_attachment(123, b"evidence", "evidence.txt")
+        soar.vault.add_attachment(
+            123, "/tmp/evidence.txt", "evidence.txt", {"action": "manual upload"}
+        )
+
+    @simple_app.on_poll()
+    def poll(params: OnPollParams, soar: SOARClient) -> Iterator[Container]:
+        upload_evidence(soar)
+        return iter(())
+
+    @simple_app.on_es_poll()
+    def es_poll(
+        params: OnESPollParams, soar: SOARClient
+    ) -> Generator[Finding, int | None]:
+        upload_evidence(soar)
+        yield from ()
+
+    @simple_app.test_connectivity()
+    def connectivity(soar: SOARClient) -> None:
+        upload_evidence(soar)
+
+    raw = simple_action_input.model_dump()
+    raw.update(
+        identifier=identifier,
+        action=identifier.replace("_", " "),
+        action_run_id=789,
+        connector_run_id=789,
+        parameters=[{}],
+    )
+    simple_app.handle(json.dumps(raw))
+
+    assert simple_app.actions_manager.get_action_results()[-1].get_status()
+    vault_backend.create_attachment.assert_called_once_with(
+        123, b"evidence", "evidence.txt", None
+    )
+    vault_backend.add_attachment.assert_called_once_with(
+        123, "/tmp/evidence.txt", "evidence.txt", {"action": "manual upload"}
+    )
+
+
+def test_action_context_clears_after_dispatch_failure(
+    simple_app: App, simple_action_input: InputSpecification, monkeypatch
+):
+    def fail_dispatch(_input_data, *, handle=None):
+        assert simple_app.soar_client._get_connector_run_context() == (
+            789,
+            "upload evidence",
+        )
+        raise RuntimeError("action dispatch failed")
+
+    monkeypatch.setattr(simple_app.actions_manager, "handle", fail_dispatch)
+    raw = simple_action_input.model_dump()
+    raw.update(connector_run_id=789, action="upload evidence")
+
+    with pytest.raises(RuntimeError, match="action dispatch failed"):
+        simple_app.handle(json.dumps(raw))
+
+    assert simple_app.soar_client._get_connector_run_context() is None
 
 
 def test_handle_decrypts_sensitive_aliased_asset_field(

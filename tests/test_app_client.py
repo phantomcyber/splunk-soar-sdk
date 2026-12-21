@@ -22,7 +22,10 @@ from soar_sdk.action_results import ActionOutput
 from soar_sdk.apis.artifact import Artifact
 from soar_sdk.apis.container import Container
 from soar_sdk.apis.vault import Vault
+from soar_sdk.app import App
 from soar_sdk.app_client import AppClient
+from soar_sdk.input_spec import InputSpecification
+from soar_sdk.params import Params
 from soar_sdk.shims.phantom import install_info
 
 
@@ -78,6 +81,27 @@ class ConcreteSOARClient(SOARClient[ActionOutput]):
 @pytest.fixture
 def soar_client() -> ConcreteSOARClient:
     return ConcreteSOARClient()
+
+
+def test_vault_upload_with_custom_client(
+    simple_app: App,
+    simple_action_input: InputSpecification,
+    soar_client: ConcreteSOARClient,
+) -> None:
+    simple_app.soar_client = soar_client
+
+    @simple_app.action()
+    def upload_evidence(params: Params, soar: SOARClient) -> ActionOutput:
+        soar.vault.create_attachment(123, b"data", "evidence.txt", {"source": "test"})
+        return ActionOutput()
+
+    simple_action_input.identifier = "upload_evidence"
+    simple_action_input.action = "upload evidence"
+    simple_action_input.connector_run_id = 789
+    with patch.object(soar_client.vault.phantom_vault, "create_attachment") as upload:
+        simple_app.handle(simple_action_input.model_dump_json())
+
+    upload.assert_called_once_with(123, b"data", "evidence.txt", {"source": "test"})
 
 
 def test_off_platform_tls_verification_defaults_to_enabled():

@@ -268,7 +268,8 @@ class AppCliRunner:
                     f"Provided SOAR auth arguments are invalid:\n{details}"
                 )
 
-        args.raw_input_data = input_data.model_dump_json()
+        # A CLI invocation has no platform app run to associate with Vault uploads.
+        args.raw_input_data = input_data.model_dump_json(exclude={"connector_run_id"})
 
     def _parse_webhook_args(
         self,

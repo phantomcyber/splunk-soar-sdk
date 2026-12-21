@@ -113,6 +113,10 @@ class SOARClient(Generic[SummaryType]):
         """Return the current Asset ID passed in the Connector Run Action JSON."""
         pass
 
+    def _get_connector_run_context(self) -> tuple[int, str | None] | None:
+        """Return the run ID and optional action name for a platform-backed run."""
+        return None
+
     def _get_es_finding_context(self) -> tuple[str, str | SecretStr] | None:
         """Resolve the current execution's ES server URL and token, or classic mode.
 
