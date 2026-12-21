@@ -113,14 +113,17 @@ class InputFieldSpecification(TypedDict):
     """Canonical data format for the JSON dictionary given to action runs by the SOAR platform."""
 
     order: int
-    name: str
+    name: NotRequired[str]
     description: str
     data_type: str
     contains: NotRequired[list[str]]
     required: bool
     primary: bool
     value_list: NotRequired[list[str]]
-    allow_list: bool
+    allow_list: NotRequired[bool]
+    display_name: NotRequired[str]
+    parameters: NotRequired[dict[str, "InputFieldSpecification"]]
+    items: NotRequired[list["InputFieldSpecification"]]
     default: NotRequired[str | int | float | bool]
     column_name: NotRequired[str]
     column_order: NotRequired[int]

@@ -6,6 +6,7 @@ __lazy_modules__ = {
     "soar_sdk.field_utils",
     "soar_sdk.meta.datatypes",
     "soar_sdk.params",
+    "soar_sdk.structured_params",
     "typing",
 }
 
@@ -18,6 +19,7 @@ from soar_sdk.action_results import ActionOutput, OutputFieldSpecification
 from soar_sdk.field_utils import normalize_field_annotation, parse_json_schema_extra
 from soar_sdk.meta.datatypes import as_datatype
 from soar_sdk.params import Params
+from soar_sdk.structured_params import StructuredParams
 
 logger = getLogger(__name__)
 
@@ -47,6 +49,17 @@ class OutputsSerializer:
         """Serializes the parameter data paths of a Params class to JSON schema."""
         if column_order_counter is None:
             column_order_counter = itertools.count()
+
+        if issubclass(params_class, StructuredParams):
+            for name, field_schema in params_class._to_json_schema().items():
+                spec = OutputFieldSpecification(
+                    data_path=f"action_result.parameter.{name}",
+                    data_type=field_schema["data_type"],
+                )
+                if contains := field_schema.get("contains"):
+                    spec["contains"] = contains
+                yield spec
+            return
 
         for field_name, field in params_class.model_fields.items():
             annotation = field.annotation
@@ -87,6 +100,9 @@ class OutputsSerializer:
         summary_class: type[ActionOutput] | None = None,
     ) -> list[OutputFieldSpecification]:
         """Serializes the data paths of an action to JSON schema."""
+        if not outputs_class.include_result_metadata:
+            return list(outputs_class._to_json_schema())
+
         status = OutputFieldSpecification(
             data_path="action_result.status",
             data_type="string",

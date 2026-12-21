@@ -1,1 +1,1 @@
-* Feature: Let generated SDK apps supply a SOAR manifest contract and additional static resources to ``soarapps package build``.
+* Feature: Package additional project files and declare structured parameters and explicit output datapaths in SDK models.

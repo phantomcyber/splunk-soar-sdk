@@ -12,7 +12,7 @@ __lazy_modules__ = {
     "rich.console",
     "rich.panel",
     "soar_sdk.cli.manifests.processors",
-    "soar_sdk.cli.package.generated",
+    "soar_sdk.cli.package.resources",
     "soar_sdk.cli.package.utils",
     "soar_sdk.cli.path_utils",
     "soar_sdk.meta.dependencies",
@@ -45,11 +45,7 @@ from rich.panel import Panel
 from tqdm import tqdm
 
 from soar_sdk.cli.manifests.processors import ManifestProcessor
-from soar_sdk.cli.package.generated import (
-    package_manifest,
-    read_generated_manifest,
-    validate_static_resources,
-)
+from soar_sdk.cli.package.resources import validate_static_resources
 from soar_sdk.cli.package.utils import (
     phantom_get_login_session,
     phantom_get_token_session,
@@ -152,10 +148,6 @@ def build(
             help="Optional path to an SDK wheel to include",
         ),
     ] = None,
-    generated_manifest: Annotated[
-        Path | None,
-        typer.Option(help="Preserve the contract from a generated SOAR manifest."),
-    ] = None,
     static_resource: Annotated[
         list[Path] | None,
         typer.Option(
@@ -169,7 +161,6 @@ def build(
         project_context: Path to the app project directory
         output_file: Path where the app TGZ should be created
         with_sdk_wheel_from: Optional path in which to find a wheel for this SDK
-        generated_manifest: Optional generated manifest defining the app contract
         static_resource: Additional project-relative paths to include in the archive
     Options:
         --output-file, -o: Path where the packaged app will be saved
@@ -178,8 +169,6 @@ def build(
     start_time = time.time()
     project_context = project_context.resolve()
     resources = validate_static_resources(project_context, static_resource or [])
-    if generated_manifest is not None:
-        generated_manifest = generated_manifest.resolve()
     if with_sdk_wheel_from:
         with_sdk_wheel_from = with_sdk_wheel_from.resolve()
 
@@ -208,11 +197,6 @@ def build(
     with context_directory(project_context):
         app_meta = ManifestProcessor("manifest.json", ".").build(
             is_sdk_locally_built=with_sdk_wheel_from is not None
-        )
-        generated = (
-            read_generated_manifest(generated_manifest, app_meta)
-            if generated_manifest is not None
-            else None
         )
         app_name = app_meta.name
 
@@ -323,9 +307,7 @@ def build(
                 app_tarball.add(resource, archive_path)
 
             console.print("Writing manifest")
-            manifest_json = json.dumps(
-                package_manifest(app_meta, generated), indent=4
-            ).encode()
+            manifest_json = json.dumps(app_meta.to_json_manifest(), indent=4).encode()
             manifest_info = tarfile.TarInfo(f"{app_name}/manifest.json")
             manifest_info.size = len(manifest_json)
             app_tarball.addfile(manifest_info, BytesIO(manifest_json))

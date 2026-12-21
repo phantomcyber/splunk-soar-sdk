@@ -157,6 +157,7 @@ class OutputFieldModel:
     example_values: Sequence[str | int | float | bool] | None = None
     column_name: str | None = None
     column_order: int | None = None
+    value_list: Sequence[str | int | float | bool] | None = None
 
 
 # Recursive type representing nested output field structures:
@@ -407,6 +408,7 @@ class ActionDeserializer:
                 OutputField(
                     cef_types=output_structure.contains,
                     example_values=output_structure.example_values,
+                    value_list=output_structure.value_list,
                     alias=normalized_name.original
                     if normalized_name.modified
                     else None,

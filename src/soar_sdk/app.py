@@ -157,6 +157,10 @@ class App:
         asset_cls: type[BaseAsset] = BaseAsset,
         encrypt_cache_state: bool = True,
         encrypt_ingest_state: bool = True,
+        app_version: str | None = None,
+        name_camelcase: str | None = None,
+        product_version_regex: str | None = None,
+        custom_metadata: dict[str, Any] | None = None,
     ) -> None:
         self.asset_cls = asset_cls
         self._encrypt_cache_state = encrypt_cache_state
@@ -178,7 +182,7 @@ class App:
             for version in python_version:
                 PythonVersion.from_str(str(version))
 
-        self.app_meta_info = {
+        self.app_meta_info: dict[str, Any] = {
             "name": name,
             "type": app_type,
             "logo": logo,
@@ -191,6 +195,15 @@ class App:
             "fips_compliant": fips_compliant,
             "appid": appid,
         }
+
+        for key, value in {
+            "app_version": app_version,
+            "name_camelcase": name_camelcase,
+            "product_version_regex": product_version_regex,
+            "custom_metadata": custom_metadata,
+        }.items():
+            if value is not None:
+                self.app_meta_info[key] = value
 
         self.actions_manager: ActionsManager = ActionsManager()
         self.soar_client: SOARClient = AppClient()

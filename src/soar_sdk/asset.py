@@ -1,4 +1,5 @@
 __lazy_modules__ = {
+    "collections.abc",
     "enum",
     "pydantic",
     "pydantic_core",
@@ -13,6 +14,7 @@ __lazy_modules__ = {
     "zoneinfo",
 }
 
+from collections.abc import Sequence
 from enum import Enum
 from typing import Any, NotRequired
 from zoneinfo import ZoneInfo
@@ -52,9 +54,11 @@ def AssetField(
     value_list: list | None = None,
     sensitive: bool = False,
     alias: str | None = None,
-    category: FieldCategory = FieldCategory.CONNECTIVITY,
+    category: FieldCategory | None = FieldCategory.CONNECTIVITY,
     is_file: bool = False,
     is_python_script: bool = False,
+    order: int | None = None,
+    example_values: list[str | int | float | bool] | None = None,
 ) -> Any:  # noqa: ANN401
     """Define an asset configuration field with SOAR-specific metadata.
 
@@ -69,13 +73,15 @@ def AssetField(
         value_list: Optional dropdown options presented to the user.
         sensitive: Marks the field as secret so it is encrypted and hidden from logs.
         alias: Alternate name to emit in the manifest instead of the attribute name.
-        category: Grouping used to organize fields in the SOAR UI.
+        category: Grouping used to organize fields in the SOAR UI. Set to None to omit categorization for an existing asset form.
         is_file: Marks the field as a file upload field. The field must be typed as
             str and will receive the file contents as a string.
         is_python_script: Marks the field as a Python script upload field. The field
             must be typed as str and will receive the file contents as a string.
             Packaging an app with this field raises its minimum SOAR version to
             8.8.0 when necessary.
+        order: Explicit display position when preserving an existing asset form.
+        example_values: Values to display as examples in the asset form.
 
     Returns:
         A Pydantic ``Field`` carrying the metadata needed for manifest generation.
@@ -84,6 +90,8 @@ def AssetField(
         raise ValueError("AssetField cannot be both a file and a Python script")
 
     json_schema_extra: dict[str, Any] = {"category": category}
+    if order is not None:
+        json_schema_extra["order"] = order
     if required is not None:
         json_schema_extra["required"] = required
     if value_list is not None:
@@ -107,6 +115,7 @@ def AssetField(
     return Field(
         default=field_default,
         description=description,
+        examples=example_values,
         alias=alias,
         json_schema_extra=json_schema_extra,
         validate_default=validate_default,
@@ -130,7 +139,8 @@ class AssetFieldSpecification(TypedDict):
     """
 
     data_type: str
-    category: FieldCategory
+    category: NotRequired[FieldCategory]
+    example_values: NotRequired[Sequence[str | int | float | bool]]
     description: NotRequired[str]
     required: NotRequired[bool]
     default: NotRequired[str | int | float | bool]
@@ -265,7 +275,7 @@ class BaseAsset(BaseModel):
 
         for field_order, (field_name, field) in enumerate(cls.model_fields.items()):
             field_type = field.annotation
-            if field_type is None:
+            if field_type is None or field.exclude:
                 continue
 
             normalized = normalize_field_annotation(
@@ -312,9 +322,18 @@ class BaseAsset(BaseModel):
                 data_type=type_name,
                 required=resolve_required(json_schema_extra, normalized.is_optional),
                 description=description,
-                order=field_order,
-                category=json_schema_extra.get("category", FieldCategory.CONNECTIVITY),
+                order=json_schema_extra.get("order", field_order),
             )
+            if (
+                category := json_schema_extra.get(
+                    "category", FieldCategory.CONNECTIVITY
+                )
+            ) is not None:
+                params_field["category"] = category
+            elif not params_field["required"]:
+                del params_field["required"]
+            if field.examples is not None:
+                params_field["example_values"] = field.examples
 
             if (default := field.default) not in (PydanticUndefined, None):
                 if isinstance(default, ZoneInfo):
