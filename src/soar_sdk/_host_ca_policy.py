@@ -71,6 +71,8 @@ class _CertificateAux(univ.Sequence):
 
 @dataclass
 class HostCAPolicy:
+    """Track host distrust and OpenSSL purpose restrictions for CA certificates."""
+
     blocked_ids: set[tuple[bytes, bytes]] = field(default_factory=set)
     blocked_keys: set[bytes] = field(default_factory=set)
     restricted_keys: set[bytes] = field(default_factory=set)
@@ -107,6 +109,7 @@ class HostCAPolicy:
 
     @classmethod
     def from_p11_kit(cls, objects: bytes, openssl_bundle: bytes) -> "HostCAPolicy":
+        """Read negative trust rules from the native p11-kit exports."""
         policy = cls()
         sections = objects.split(b"[p11-kit-object-v1]")
         if objects.strip() and len(sections) == 1:
@@ -163,12 +166,14 @@ class HostCAPolicy:
         return policy
 
     def block_pem(self, pem: bytes) -> None:
+        """Record the identities and public keys in a deselected certificate file."""
         for match in _CERTIFICATE.finditer(pem):
             identity, public_key, _ = _certificate_fields(match[1])
             self.blocked_ids.add(identity)
             self.blocked_keys.add(public_key)
 
     def filter_pem(self, pem: bytes) -> bytes:
+        """Remove certificates the host distrusts or restricts to another purpose."""
         if not (self.blocked_ids or self.blocked_keys or self.restricted_keys):
             return pem
 
