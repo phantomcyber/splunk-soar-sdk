@@ -1,2 +1,2 @@
-* Fix: Let TLS clients created during SDK actions use imported SOAR CAs while
-  preserving host distrust and explicit certificate settings.
+* Fix: Use the SOAR CA bundle for TLS clients created during SDK actions when no
+  explicit CA file or directory is configured.
