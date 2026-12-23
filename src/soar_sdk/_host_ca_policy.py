@@ -5,6 +5,7 @@ Authored with OpenAI Codex.
 
 __lazy_modules__ = {
     "base64",
+    "collections.abc",
     "dataclasses",
     "os",
     "pathlib",
@@ -12,7 +13,6 @@ __lazy_modules__ = {
     "pyasn1.codec.der.encoder",
     "pyasn1.type",
     "pyasn1_modules",
-    "re",
     "subprocess",
     "tempfile",
     "urllib.parse",
@@ -20,9 +20,9 @@ __lazy_modules__ = {
 
 import base64
 import os
-import re
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote_to_bytes
@@ -32,17 +32,50 @@ from pyasn1.codec.der.encoder import encode
 from pyasn1.type import char, namedtype, tag, univ
 from pyasn1_modules import rfc5280
 
-_CERTIFICATE = re.compile(
-    rb"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", re.S
-)
-_BUNDLE_CERTIFICATE = re.compile(
-    rb"-----BEGIN (CERTIFICATE|TRUSTED CERTIFICATE)-----(.*?)-----END \1-----", re.S
-)
-_TRUSTED_CERTIFICATE = re.compile(
-    rb"-----BEGIN TRUSTED CERTIFICATE-----(.*?)-----END TRUSTED CERTIFICATE-----", re.S
-)
+_TRUSTED_CERTIFICATE = b"-----BEGIN TRUSTED CERTIFICATE-----"
+_CERTIFICATE_ENDS = {
+    b"-----BEGIN CERTIFICATE-----": b"-----END CERTIFICATE-----",
+    b"-----BEGIN X509 CERTIFICATE-----": b"-----END X509 CERTIFICATE-----",
+    _TRUSTED_CERTIFICATE: b"-----END TRUSTED CERTIFICATE-----",
+}
 _ANY_PURPOSE = "2.5.29.37.0"
 _TLS_SERVER = "1.3.6.1.5.5.7.3.1"
+
+
+@dataclass(frozen=True)
+class _PemCertificate:
+    start: int
+    end: int
+    body: bytes
+    trusted: bool
+
+
+def _pem_certificates(pem: bytes) -> Iterator[_PemCertificate]:
+    """Read PEM boundaries without rewriting any of the original bytes."""
+    offset = 0
+    begin = None
+    start = body_start = 0
+    for line in pem.splitlines(keepends=True):
+        line_start = offset
+        offset += len(line)
+        marker = line.rstrip()
+        if marker in _CERTIFICATE_ENDS:
+            if begin is not None:
+                raise ValueError("Nested PEM certificate block")
+            begin = marker
+            start = line_start
+            body_start = offset
+        elif begin is not None and marker == _CERTIFICATE_ENDS[begin]:
+            yield _PemCertificate(
+                start,
+                line_start + len(marker),
+                pem[body_start:line_start],
+                begin == _TRUSTED_CERTIFICATE,
+            )
+            begin = None
+
+    if begin is not None:
+        raise ValueError("Unterminated PEM certificate block")
 
 
 class _CertificateAux(univ.Sequence):
@@ -128,21 +161,21 @@ class HostCAPolicy:
             public_key = unquote_to_bytes(
                 attrs.get(b"public-key-info", b"").strip(b'"')
             )
-            cert = _CERTIFICATE.search(section)
+            cert = next(_pem_certificates(section), None)
             if cert is not None:
-                identity, public_key, _ = _certificate_fields(cert[1])
+                identity, public_key, _ = _certificate_fields(cert.body)
                 policy.blocked_ids.add(identity)
             if public_key:
                 policy.blocked_keys.add(public_key)
             elif not (issuer and serial):
                 raise ValueError("Unrecognized p11-kit distrust object")
 
-        entries = list(_TRUSTED_CERTIFICATE.finditer(openssl_bundle))
+        entries = [cert for cert in _pem_certificates(openssl_bundle) if cert.trusted]
         if openssl_bundle.strip() and not entries:
             raise ValueError("Unexpected OpenSSL trust export format")
         restricted = []
-        for match in entries:
-            identity, public_key, aux_der = _certificate_fields(match[1])
+        for cert in entries:
+            identity, public_key, aux_der = _certificate_fields(cert.body)
             if not aux_der:
                 continue
             aux, trailing = decode(aux_der, asn1Spec=_CertificateAux())
@@ -160,15 +193,15 @@ class HostCAPolicy:
             if not reject or (policy._is_blocked(identity, public_key) and trust):
                 # Keep the bundle scoped to TLS roots and native negative trust records.
                 continue
-            restricted.append(match[0])
+            restricted.append(openssl_bundle[cert.start : cert.end])
 
         policy.restricted_pem = b"\n".join(restricted)
         return policy
 
     def block_pem(self, pem: bytes) -> None:
         """Record the identities and public keys in a deselected certificate file."""
-        for match in _CERTIFICATE.finditer(pem):
-            identity, public_key, _ = _certificate_fields(match[1])
+        for cert in _pem_certificates(pem):
+            identity, public_key, _ = _certificate_fields(cert.body)
             self.blocked_ids.add(identity)
             self.blocked_keys.add(public_key)
 
@@ -177,16 +210,19 @@ class HostCAPolicy:
         if not (self.blocked_ids or self.blocked_keys or self.restricted_keys):
             return pem
 
-        def keep_if_unrestricted(match: re.Match[bytes]) -> bytes:
-            identity, public_key, _ = _certificate_fields(match[2])
+        preserved = []
+        offset = 0
+        for cert in _pem_certificates(pem):
+            identity, public_key, _ = _certificate_fields(cert.body)
             if (
                 self._is_blocked(identity, public_key)
                 or public_key in self.restricted_keys
             ):
-                return b""
-            return match[0]
+                preserved.append(pem[offset : cert.start])
+                offset = cert.end
 
-        return _BUNDLE_CERTIFICATE.sub(keep_if_unrestricted, pem)
+        preserved.append(pem[offset:])
+        return b"".join(preserved)
 
     def _is_blocked(self, identity: tuple[bytes, bytes], public_key: bytes) -> bool:
         return identity in self.blocked_ids or public_key in self.blocked_keys
@@ -194,7 +230,8 @@ class HostCAPolicy:
 
 def _certificate_fields(pem_body: bytes) -> tuple[tuple[bytes, bytes], bytes, bytes]:
     # Decode the identifiers without changing the PEM or rejecting historical CA serial numbers.
-    cert, remainder = decode(base64.b64decode(pem_body), asn1Spec=rfc5280.Certificate())
+    der = base64.b64decode(b"".join(pem_body.split()), validate=True)
+    cert, remainder = decode(der, asn1Spec=rfc5280.Certificate())
     tbs = cert["tbsCertificate"]
     identity = (encode(tbs["issuer"]), encode(tbs["serialNumber"]))
     return identity, encode(tbs["subjectPublicKeyInfo"]), remainder
