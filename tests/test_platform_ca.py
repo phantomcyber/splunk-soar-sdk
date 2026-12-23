@@ -247,3 +247,46 @@ def test_rejects_trailing_openssl_trust_data(roots):
         HostCAPolicy.from_p11_kit(
             b"", _trusted_pem(roots[0], encode(_CertificateAux()) + b"extra")
         )
+
+
+def test_filter_preserves_comments_and_unblocked_pem_bytes(roots):
+    allowed, blocked = roots
+    allowed_pem = allowed.public_bytes(serialization.Encoding.PEM)
+    blocked_pem = blocked.public_bytes(serialization.Encoding.PEM)
+    blocked_legacy = blocked_pem.replace(
+        b" CERTIFICATE-----", b" X509 CERTIFICATE-----"
+    )
+    blocked_trusted = _trusted_pem(blocked, b"").replace(b"\n", b"\r\n")
+    policy = HostCAPolicy.from_p11_kit(
+        _distrust_by_issuer(blocked), allowed_pem + _trusted_pem(allowed, b"")
+    )
+
+    assert (
+        policy.filter_pem(
+            b"# first\n"
+            + blocked_trusted
+            + b"# second\r\n"
+            + allowed_pem
+            + blocked_legacy
+        )
+        == b"# first\n\r\n# second\r\n" + allowed_pem + b"\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("pem", "message"),
+    [
+        (b"-----BEGIN CERTIFICATE-----\n", "Unterminated PEM certificate block"),
+        (
+            b"-----BEGIN CERTIFICATE-----\n-----BEGIN TRUSTED CERTIFICATE-----\n",
+            "Nested PEM certificate block",
+        ),
+        (
+            b"-----BEGIN CERTIFICATE-----\nAAAA!\n-----END CERTIFICATE-----",
+            "Only base64 data is allowed",
+        ),
+    ],
+)
+def test_rejects_malformed_pem_blocks(pem, message):
+    with pytest.raises(ValueError, match=message):
+        HostCAPolicy().block_pem(pem)
