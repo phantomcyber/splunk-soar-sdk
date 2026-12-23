@@ -56,8 +56,6 @@ dependencies = [
     # License attribution
     "pip-licenses>=5.0.0",
     "cryptography>=50.0.0",
-    "pyasn1>=0.6.3,<0.7",
-    "pyasn1-modules>=0.4.2,<0.5",
     "soupsieve>=3.0.4",
     "joserfc>=1.7.5",
     "anyio>=4.14.2",
