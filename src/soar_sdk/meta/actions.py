@@ -40,6 +40,9 @@ class ActionMeta(BaseModel):
     read_only: bool
     versions: str = "EQ(*)"
     verbose: str = ""
+    display_name: str | None = None
+    requires_es_saa_integration: bool | None = None
+    proxy: dict[str, str] | None = None
     parameters: Type[Params] = Field(default=Params)  # noqa: UP006
     output: Type[ActionOutput] = Field(default=ActionOutput)  # noqa: UP006
     render_as: str | None = None
@@ -70,6 +73,9 @@ class ActionMeta(BaseModel):
         """Serializes the action metadata to a dictionary."""
         data = super().model_dump(*args, **kwargs)
         data.pop("lock", None)
+        for key in ("display_name", "requires_es_saa_integration", "proxy"):
+            if data.get(key) is None:
+                data.pop(key, None)
         data["parameters"] = ParamsSerializer.serialize_fields_info(self.parameters)
         data["output"] = OutputsSerializer.serialize_datapaths(
             self.parameters, self.output, summary_class=self.summary_type

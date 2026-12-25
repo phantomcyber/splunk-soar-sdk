@@ -808,3 +808,34 @@ def test_get_app_json_empty_directory(tmp_path):
 
     with pytest.raises(FileNotFoundError, match="No valid app manifest found"):
         get_app_json(app_dir)
+
+
+def test_init_with_local_sdk_source(runner, tmp_path):
+    sdk_source = tmp_path / "sdk"
+    sdk_source.mkdir()
+    with (
+        patch("subprocess.run") as mock_run,
+        patch("shutil.which", return_value="/usr/bin/uv"),
+    ):
+        result = runner.invoke(
+            init,
+            [
+                "--name",
+                "test_app",
+                "--description",
+                "Example",
+                "--app-dir",
+                str(tmp_path / "app"),
+                "--lean",
+                "--sdk-source",
+                str(sdk_source),
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    assert mock_run.call_args_list[0].args[0] == [
+        "/usr/bin/uv",
+        "add",
+        "--no-sync",
+        "--no-workspace",
+        str(sdk_source),
+    ]

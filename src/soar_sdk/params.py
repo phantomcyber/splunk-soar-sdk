@@ -1,24 +1,27 @@
 __lazy_modules__ = {
     "pydantic",
+    "pydantic.fields",
     "pydantic.main",
     "pydantic_core",
     "soar_sdk.compat",
     "soar_sdk.field_utils",
     "soar_sdk.meta.datatypes",
+    "types",
     "typing",
     "typing_extensions",
 }
 
-from typing import Any, ClassVar, NotRequired
+from types import UnionType
+from typing import Any, ClassVar, NotRequired, Union, get_args, get_origin
 
 from pydantic import Field, PrivateAttr, SecretStr, model_validator
+from pydantic.fields import FieldInfo
 from pydantic.main import BaseModel
 from pydantic_core import PydanticUndefined
 from typing_extensions import TypedDict
 
 from soar_sdk.compat import remove_when_soar_newer_than
 from soar_sdk.field_utils import (
-    normalize_field_annotation,
     parse_json_schema_extra,
     resolve_required,
 )
@@ -113,42 +116,158 @@ class InputFieldSpecification(TypedDict):
     """Canonical data format for the JSON dictionary given to action runs by the SOAR platform."""
 
     order: int
-    name: str
+    name: NotRequired[str]
     description: str
     data_type: str
     contains: NotRequired[list[str]]
     required: bool
     primary: bool
     value_list: NotRequired[list[str]]
-    allow_list: bool
-    default: NotRequired[str | int | float | bool]
+    allow_list: NotRequired[bool]
+    display_name: NotRequired[str]
+    parameters: NotRequired[dict[str, "InputFieldSpecification"]]
+    items: NotRequired[list["InputFieldSpecification"]]
+    default: NotRequired[str | int | float | bool | list | dict]
     column_name: NotRequired[str]
     column_order: NotRequired[int]
 
 
-class Params(BaseModel):
-    """Params defines the full set of inputs for an action.
+def _parameter_annotation(
+    field_type: type | None,
+    field_name: str,
+) -> tuple[type, bool]:
+    if field_type is None:
+        raise TypeError(f"Parameter {field_name} has no type annotation")
+    if get_origin(field_type) in (Union, UnionType):
+        members = [
+            member for member in get_args(field_type) if member is not type(None)
+        ]
+        if len(members) != 1:
+            raise TypeError(
+                f"Action parameter field {field_name} is invalid: only Optional[T] is supported for unions."
+            )
+        return members[0], True
+    return field_type, False
 
-    It can contain strings, booleans, or numbers -- no lists or dictionaries.
-    Params fields can be optional if desired, or optionally have a default value, CEF type, and other metadata defined in :func:`soar_sdk.params.Param`.
+
+def _parameter_data_type(annotation: type, field_name: str) -> str:
+    if get_origin(annotation) is list:
+        return "array"
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return "object"
+    try:
+        return as_datatype(annotation)
+    except TypeError as err:
+        raise TypeError(
+            f"Failed to serialize action parameter {field_name}: {err}"
+        ) from None
+
+
+def _serialize_parameter(
+    field: FieldInfo,
+    field_name: str | None,
+    order: int,
+    *,
+    use_annotation_required: bool,
+) -> InputFieldSpecification:
+    annotation, optional = _parameter_annotation(field.annotation, field_name or "item")
+    data_type = _parameter_data_type(annotation, field_name or "item")
+    extra = parse_json_schema_extra(field.json_schema_extra)
+    if extra.get("sensitive", False):
+        if annotation is not str:
+            raise TypeError(
+                f"Sensitive parameter {field_name} must be type str, not {annotation.__name__}"
+            )
+        data_type = "password"
+
+    description = field.description
+    if description is None or (use_annotation_required and description == ""):
+        description = (
+            Params._default_field_description(field_name) if field_name else ""
+        )
+    schema = InputFieldSpecification(
+        order=extra.get("order", order),
+        description=description,
+        data_type=data_type,
+        required=resolve_required(
+            extra,
+            optional
+            if use_annotation_required and data_type not in {"array", "object"}
+            else not field.is_required(),
+        ),
+        primary=bool(extra.get("primary", False)),
+        allow_list=bool(extra.get("allow_list", False)),
+    )
+    if field_name is not None:
+        schema["name"] = field_name
+
+    if data_type == "array":
+        item_types = get_args(annotation)
+        if len(item_types) != 1:
+            raise TypeError(
+                f"Array parameter {field_name or 'item'} must declare one item type."
+            )
+        item = FieldInfo.from_annotation(item_types[0])
+        schema["items"] = [
+            _serialize_parameter(item, None, 0, use_annotation_required=False)
+        ]
+    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        schema["parameters"] = _serialize_parameter_fields(annotation)
+
+    if cef_types := extra.get("cef_types"):
+        schema["contains"] = cef_types
+    if value_list := extra.get("value_list"):
+        schema["value_list"] = value_list
+    if "display_name" in extra:
+        schema["display_name"] = extra["display_name"]
+    if "manifest_default" in extra:
+        schema["default"] = extra["manifest_default"]
+    elif (default := field.default) not in (PydanticUndefined, None):
+        schema["default"] = (
+            default.model_dump(mode="json", by_alias=True)
+            if isinstance(default, BaseModel)
+            else default
+        )
+    return schema
+
+
+def _serialize_parameter_fields(
+    model: type[BaseModel],
+) -> dict[str, InputFieldSpecification]:
+    return {
+        field.alias or name: _serialize_parameter(
+            field, name, order, use_annotation_required=issubclass(model, Params)
+        )
+        for order, (name, field) in enumerate(model.model_fields.items())
+    }
+
+
+class Params(BaseModel):
+    """Define action inputs using scalars, typed lists, and nested Pydantic models.
+
+    Use :func:`soar_sdk.params.Param` for SOAR field metadata. Annotate a list
+    item with Pydantic `Field` to describe the item in the manifest.
     """
 
     @model_validator(mode="before")
     @classmethod
     def _apply_optional_defaults(cls, values: Any) -> Any:  # noqa: ANN401
-        """Populate missing optional fields with ``None`` before validation."""
-        for field_name, field in cls.model_fields.items():
-            if field_name in values or (field.alias and field.alias in values):
+        """Populate omitted optional scalars with None for existing apps."""
+        for name, field in cls.model_fields.items():
+            if name in values or (field.alias and field.alias in values):
                 continue
 
-            normalized = normalize_field_annotation(
-                field.annotation,
-                field_name=field_name,
-                context="Action parameter",
-                allow_list=False,
-            )
-            if normalized.is_optional:
-                values[field_name] = None
+            annotation, optional = _parameter_annotation(field.annotation, name)
+            if not optional:
+                continue
+
+            # Pydantic manages defaults and default factories for structured fields.
+            if get_origin(annotation) is list or (
+                isinstance(annotation, type)
+                and issubclass(annotation, BaseModel | dict)
+            ):
+                continue
+            values[name] = None
 
         return values
 
@@ -159,60 +278,7 @@ class Params(BaseModel):
 
     @classmethod
     def _to_json_schema(cls) -> dict[str, InputFieldSpecification]:
-        params: dict[str, InputFieldSpecification] = {}
-
-        for field_order, (field_name, field) in enumerate(cls.model_fields.items()):
-            field_type = field.annotation
-
-            if field_type is None:
-                raise TypeError(f"Parameter {field_name} has no type annotation")
-
-            normalized = normalize_field_annotation(
-                field_type,
-                field_name=field_name,
-                context="Action parameter",
-                allow_list=False,
-            )
-
-            try:
-                type_name = as_datatype(normalized.base_type)
-            except TypeError as e:
-                raise TypeError(
-                    f"Failed to serialize action parameter {field_name}: {e}"
-                ) from None
-
-            json_schema_extra = parse_json_schema_extra(field.json_schema_extra)
-
-            if json_schema_extra.get("sensitive", False):
-                if normalized.base_type is not str:
-                    raise TypeError(
-                        f"Sensitive parameter {field_name} must be type str, not {normalized.base_type.__name__}"
-                    )
-                type_name = "password"
-
-            if not (description := field.description):
-                description = cls._default_field_description(field_name)
-
-            params_field = InputFieldSpecification(
-                order=field_order,
-                name=field_name,
-                description=description,
-                data_type=type_name,
-                required=resolve_required(json_schema_extra, normalized.is_optional),
-                primary=bool(json_schema_extra.get("primary", False)),
-                allow_list=bool(json_schema_extra.get("allow_list", False)),
-            )
-
-            if cef_types := json_schema_extra.get("cef_types"):
-                params_field["contains"] = cef_types
-            if (default := field.default) not in (PydanticUndefined, None):
-                params_field["default"] = default
-            if value_list := json_schema_extra.get("value_list"):
-                params_field["value_list"] = value_list
-
-            params[field.alias or field_name] = params_field
-
-        return params
+        return _serialize_parameter_fields(cls)
 
 
 class OnPollParams(Params):

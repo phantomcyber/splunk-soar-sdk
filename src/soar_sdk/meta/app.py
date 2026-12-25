@@ -6,7 +6,10 @@ __lazy_modules__ = {
     "soar_sdk.meta.actions",
     "soar_sdk.meta.dependencies",
     "soar_sdk.meta.webhooks",
+    "typing",
 }
+
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -41,6 +44,7 @@ class AppMeta(BaseModel):
     license: str
     min_phantom_version: str = ""
     package_name: str
+    custom_metadata: dict[str, Any] | None = None
     project_name: str = Field(exclude=True)
     main_module: str = "src/app.py:app"  # TODO: Some validation would be nice
     logo: str = ""

@@ -9,10 +9,12 @@ from urllib.parse import urlparse
 import httpx2
 import pytest
 import toml
+import typer
 from typer.testing import CliRunner
 
 from soar_sdk import __version__
 from soar_sdk.cli.package.cli import package
+from soar_sdk.cli.package.resources import add_static_resources, validate_archive_root
 from soar_sdk.cli.package.utils import (
     phantom_get_login_session,
     phantom_get_token_session,
@@ -799,3 +801,118 @@ def test_package_build_fails_with_clear_error_on_connection_timeout(
     # Error should mention timeout or connection issue
     output = result.stdout + str(getattr(result, "exception", ""))
     assert "timeout" in output.lower() or "connection" in output.lower()
+
+
+def test_build_with_static_resources(tmp_path, wheel_resp_mock, sdist_build_mock):
+    project = tmp_path / "generated_example"
+    copytree("tests/example_app", project)
+    (project / "container.json").write_text("{}")
+    (project / "src/resource.json").write_text('{"test": true}')
+    archive = tmp_path / "generated.tgz"
+    sdk_wheel = tmp_path / "sdk.whl"
+    sdk_wheel.touch()
+
+    with patch.object(UvWheel, "validate_hash", return_value=None):
+        result = runner.invoke(
+            package,
+            [
+                "build",
+                str(project),
+                "-o",
+                str(archive),
+                "--with-sdk-wheel-from",
+                str(sdk_wheel),
+                "--static-resource",
+                "container.json",
+                "--static-resource",
+                "src/resource.json",
+            ],
+        )
+
+    assert result.exit_code == 0, (result.stdout, result.exception)
+    with tarfile.open(archive) as tar:
+        manifest_name = next(
+            name for name in tar.getnames() if name.endswith("/manifest.json")
+        )
+        root = manifest_name.removesuffix("/manifest.json")
+        manifest = json.load(tar.extractfile(manifest_name))
+        assert tar.extractfile(f"{root}/container.json").read() == b"{}"
+        assert tar.extractfile(f"{root}/src/resource.json").read() == b'{"test": true}'
+    assert manifest["python_version"] != "3.9"
+    assert "pip39_dependencies" not in manifest
+    assert manifest["pip313_dependencies"]["wheel"]
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [
+        ["/outside"],
+        ["../outside"],
+        ["."],
+        ["wheels/resource"],
+        ["manifest.json"],
+        ["dir\\outside"],
+        ["nonexistent"],
+        ["linked.json"],
+        ["container.json", "container.json"],
+    ],
+)
+def test_invalid_static_resources(tmp_path, resources):
+    (tmp_path / "container.json").write_text("{}")
+    (tmp_path / "linked.json").symlink_to(tmp_path / "container.json")
+    args = [arg for file in resources for arg in ("--static-resource", file)]
+    result = runner.invoke(package, ["build", str(tmp_path), *args])
+    assert result.exit_code == 2
+    assert "static resource" in result.output.lower()
+
+
+def test_static_resource_cannot_shadow_packaged_file(
+    tmp_path, wheel_resp_mock, sdist_build_mock
+):
+    example = Path.cwd() / "tests/example_app"
+    archive = tmp_path / "collision.tgz"
+    with patch.object(UvWheel, "validate_hash", return_value=None):
+        result = runner.invoke(
+            package,
+            [
+                "build",
+                str(example),
+                "-o",
+                str(archive),
+                "--static-resource",
+                "src/app.py",
+            ],
+        )
+    assert result.exit_code == 2
+    assert "Static resource already packaged" in result.output
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "nested/name", "nested\\name", "C:"])
+def test_archive_root_is_single_directory(name):
+    with pytest.raises(typer.BadParameter, match="single archive directory"):
+        validate_archive_root(name)
+
+
+def test_static_resource_cannot_use_packaged_file_as_parent(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "example.json").write_text("{}")
+    with tarfile.open(tmp_path / "resource.tar", "w") as archive:
+        archive.addfile(tarfile.TarInfo("Example/assets"))
+        with pytest.raises(typer.BadParameter, match="already packaged"):
+            add_static_resources(
+                archive, tmp_path.resolve(), "Example", [Path("assets/example.json")]
+            )
+
+
+def test_static_resource_must_still_be_regular_when_archived(tmp_path):
+    (tmp_path / "example.json").write_text("{}")
+    directory_entry = tarfile.TarInfo("Example/example.json")
+    directory_entry.type = tarfile.DIRTYPE
+    with (
+        tarfile.open(tmp_path / "resource.tar", "w") as archive,
+        patch.object(archive, "gettarinfo", return_value=directory_entry),
+        pytest.raises(typer.BadParameter, match="regular project file"),
+    ):
+        add_static_resources(
+            archive, tmp_path.resolve(), "Example", [Path("example.json")]
+        )

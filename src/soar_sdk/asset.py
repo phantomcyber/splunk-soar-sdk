@@ -1,4 +1,5 @@
 __lazy_modules__ = {
+    "collections.abc",
     "enum",
     "pydantic",
     "pydantic_core",
@@ -13,6 +14,7 @@ __lazy_modules__ = {
     "zoneinfo",
 }
 
+from collections.abc import Sequence
 from enum import Enum
 from typing import Any, NotRequired
 from zoneinfo import ZoneInfo
@@ -55,6 +57,7 @@ def AssetField(
     category: FieldCategory = FieldCategory.CONNECTIVITY,
     is_file: bool = False,
     is_python_script: bool = False,
+    example_values: list[str | int | float | bool] | None = None,
 ) -> Any:  # noqa: ANN401
     """Define an asset configuration field with SOAR-specific metadata.
 
@@ -76,6 +79,7 @@ def AssetField(
             must be typed as str and will receive the file contents as a string.
             Packaging an app with this field raises its minimum SOAR version to
             8.8.0 when necessary.
+        example_values: Values to display as examples in the asset form.
 
     Returns:
         A Pydantic ``Field`` carrying the metadata needed for manifest generation.
@@ -107,6 +111,7 @@ def AssetField(
     return Field(
         default=field_default,
         description=description,
+        examples=example_values,
         alias=alias,
         json_schema_extra=json_schema_extra,
         validate_default=validate_default,
@@ -131,6 +136,7 @@ class AssetFieldSpecification(TypedDict):
 
     data_type: str
     category: FieldCategory
+    example_values: NotRequired[Sequence[str | int | float | bool]]
     description: NotRequired[str]
     required: NotRequired[bool]
     default: NotRequired[str | int | float | bool]
@@ -265,7 +271,7 @@ class BaseAsset(BaseModel):
 
         for field_order, (field_name, field) in enumerate(cls.model_fields.items()):
             field_type = field.annotation
-            if field_type is None:
+            if field_type is None or field.exclude:
                 continue
 
             normalized = normalize_field_annotation(
@@ -315,6 +321,8 @@ class BaseAsset(BaseModel):
                 order=field_order,
                 category=json_schema_extra.get("category", FieldCategory.CONNECTIVITY),
             )
+            if field.examples is not None:
+                params_field["example_values"] = field.examples
 
             if (default := field.default) not in (PydanticUndefined, None):
                 if isinstance(default, ZoneInfo):

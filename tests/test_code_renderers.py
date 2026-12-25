@@ -1,4 +1,5 @@
 import ast
+import tomllib
 from unittest.mock import Mock
 
 import jinja2 as j2
@@ -150,6 +151,24 @@ def test_toml_renderer(mock_jinja_env):
     rendered = renderer.render()
     mock_jinja_env.get_template.assert_called_once_with("pyproject.toml.jinja")
     assert rendered == "Rendered content"
+
+
+def test_toml_renderer_treats_scaffold_metadata_as_values():
+    context = toml_renderer.TomlContext(
+        name="test_app",
+        version="1.0.0",
+        description='A description with "quotes", Unicode ☃, and\nmultiple lines.',
+        uv_index="https://example.test/simple",
+        copyright='Example "license"',
+        python_versions=[PythonVersion.PY_3_13],
+        authors=['An "author"'],
+        dependencies=['requests; python_version >= "3.13"'],
+    )
+    project = tomllib.loads(toml_renderer.TomlRenderer(context).render())["project"]
+    assert project["description"] == context.description
+    assert project["license"] == context.copyright
+    assert project["authors"] == [{"name": context.authors[0]}]
+    assert project["dependencies"] == context.dependencies
 
 
 def test_pre_commit_config_renderer(mock_jinja_env):

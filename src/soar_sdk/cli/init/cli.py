@@ -191,6 +191,10 @@ def init_callback(
             ),
         ),
     ] = False,
+    sdk_source: Annotated[
+        Path | None,
+        typer.Option(exists=True, resolve_path=True, help="Use a local SDK project."),
+    ] = None,
     lean: Annotated[
         bool,
         typer.Option(
@@ -244,6 +248,7 @@ def init_callback(
         overwrite,
         private,
         lean=lean,
+        sdk_source=sdk_source,
     )
 
 
@@ -329,6 +334,7 @@ def init_sdk_app(
     app_content: list[ast.stmt] | None = None,
     asset_class: ast.ClassDef | None = None,
     display_name: str | None = None,
+    sdk_source: Path | None = None,
 ) -> None:
     """Initialize a new SOAR app in the specified directory."""
     app_dir.mkdir(exist_ok=True)
@@ -432,9 +438,13 @@ def init_sdk_app(
         uv_add += ["--no-sync", "--no-workspace"]
 
     rprint("[blue]Installing SOAR SDK")
-    sdk_version = importlib.metadata.version("splunk-soar-sdk")
+    sdk_requirement = (
+        str(sdk_source)
+        if sdk_source is not None
+        else f"splunk-soar-sdk=={importlib.metadata.version('splunk-soar-sdk')}"
+    )
     subprocess.run(  # noqa: S603
-        [*uv_add, f"splunk-soar-sdk=={sdk_version}"], check=True, cwd=app_dir
+        [*uv_add, sdk_requirement], check=True, cwd=app_dir
     )
 
     rprint("[blue]Adding pre-commit and ruff")
