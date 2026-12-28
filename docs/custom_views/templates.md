@@ -19,6 +19,10 @@ my_app/
 └── pyproject.toml
 ```
 
+Use `.html` or `.html.jinja` for HTML views. The SDK automatically escapes HTML
+in both formats. If you rename a template, update its view handler and any
+template references to use the new filename.
+
 ### SDK-Specific Filters
 The Splunk SOAR SDK provides custom filters for common needs:
 

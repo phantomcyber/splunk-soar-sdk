@@ -327,6 +327,7 @@ def test_package_build_with_app_templates(
     with tarfile.open(destination, "r:gz") as tar:
         members = tar.getnames()
         assert any("templates/reverse_string.html" in name for name in members)
+        assert "example_app/templates/custom.html.jinja" in members
 
 
 def test_package_build_with_sdk_templates(

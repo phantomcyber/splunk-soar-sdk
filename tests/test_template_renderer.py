@@ -36,6 +36,24 @@ def test_jinja_template_renderer_render_template_success():
         assert result == "<h1>Test Title</h1>"
 
 
+@pytest.mark.parametrize(
+    "filename,expected",
+    [
+        ("test.html", "A &lt; B &amp; C"),
+        ("test.html.jinja", "A &lt; B &amp; C"),
+        ("test.jinja", "A < B & C"),
+    ],
+)
+def test_jinja_template_renderer_autoescapes_html_templates(
+    tmp_path, filename, expected
+):
+    (tmp_path / filename).write_text("{{ value }}")
+
+    renderer = JinjaTemplateRenderer(str(tmp_path))
+
+    assert renderer.render_template(filename, {"value": "A < B & C"}) == expected
+
+
 def test_pie_chart_template_uses_script_safe_json():
     renderer = JinjaTemplateRenderer(str(SDK_TEMPLATES))
 

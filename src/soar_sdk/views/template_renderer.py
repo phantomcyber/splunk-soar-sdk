@@ -64,7 +64,7 @@ class JinjaTemplateRenderer(TemplateRenderer):
             loader=FileSystemLoader(template_dirs),
             trim_blocks=True,
             lstrip_blocks=True,
-            autoescape=select_autoescape(["html"]),
+            autoescape=select_autoescape(["html", "html.jinja"]),
         )
 
         setup_jinja_env(self.env)
