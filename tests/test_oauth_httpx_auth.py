@@ -60,8 +60,8 @@ class TestBasicAuth:
         authenticated_request = next(flow)
         assert authenticated_request.headers["Authorization"].startswith("Basic ")
 
-    def test_integration_with_httpx_client(self, httpx2_mock):
-        httpx2_mock.get("https://api.example.com/data").respond(
+    def test_integration_with_httpx_client(self, respx_mock):
+        respx_mock.get("https://api.example.com/data").respond(
             200, json={"data": "value"}
         )
         auth = BasicAuth("user", "pass")
@@ -69,7 +69,7 @@ class TestBasicAuth:
             response = client.get("https://api.example.com/data")
         assert response.status_code == 200
         assert (
-            httpx2_mock.calls.last.request.headers["Authorization"]
+            respx_mock.calls.last.request.headers["Authorization"]
             == "Basic dXNlcjpwYXNz"
         )
 
@@ -104,8 +104,8 @@ class TestStaticTokenAuth:
         authenticated_request = next(flow)
         assert authenticated_request.headers["Authorization"] == "raw_token_value"
 
-    def test_integration_with_httpx_client(self, httpx2_mock):
-        httpx2_mock.get("https://api.example.com/data").respond(
+    def test_integration_with_httpx_client(self, respx_mock):
+        respx_mock.get("https://api.example.com/data").respond(
             200, json={"data": "value"}
         )
         auth = StaticTokenAuth("my_api_token")
@@ -113,14 +113,14 @@ class TestStaticTokenAuth:
             response = client.get("https://api.example.com/data")
         assert response.status_code == 200
         assert (
-            httpx2_mock.calls.last.request.headers["Authorization"]
+            respx_mock.calls.last.request.headers["Authorization"]
             == "Bearer my_api_token"
         )
 
 
 class TestOAuthBearerAuth:
     def test_auth_fetches_token_when_none(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -144,9 +144,7 @@ class TestOAuthBearerAuth:
         assert authenticated_request.headers["Authorization"] == "Bearer fresh_token"
         assert auth._token is not None
 
-    def test_auth_injects_bearer_token(
-        self, httpx2_mock, oauth_client, mock_auth_state
-    ):
+    def test_auth_injects_bearer_token(self, respx_mock, oauth_client, mock_auth_state):
         mock_auth_state._data.update(
             {
                 "oauth": {
@@ -167,7 +165,7 @@ class TestOAuthBearerAuth:
         assert authenticated_request.headers["Authorization"] == "Bearer valid_token"
 
     def test_auth_uses_existing_valid_token(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -196,7 +194,7 @@ class TestOAuthBearerAuth:
         )
 
     def test_auth_refreshes_expired_token(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -211,7 +209,7 @@ class TestOAuthBearerAuth:
             }
         )
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "refreshed_token", "expires_in": 3600},
         )
@@ -226,7 +224,7 @@ class TestOAuthBearerAuth:
         )
 
     def test_auth_refreshes_on_401_response(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -241,7 +239,7 @@ class TestOAuthBearerAuth:
             }
         )
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "new_token", "expires_in": 3600},
         )
@@ -258,7 +256,7 @@ class TestOAuthBearerAuth:
         assert retry_request.headers["Authorization"] == "Bearer new_token"
 
     def test_auth_no_refresh_when_disabled(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -284,7 +282,7 @@ class TestOAuthBearerAuth:
             flow.send(response_401)
 
     def test_auth_no_refresh_without_refresh_token(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -315,7 +313,7 @@ class TestOAuthBearerAuth:
 
 class TestIntegrationWithHttpxClient:
     def test_bearer_auth_with_httpx_client(
-        self, httpx2_mock, oauth_client, mock_auth_state
+        self, respx_mock, oauth_client, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -329,7 +327,7 @@ class TestIntegrationWithHttpxClient:
             }
         )
 
-        httpx2_mock.get("https://api.example.com/data").respond(
+        respx_mock.get("https://api.example.com/data").respond(
             200, json={"data": "value"}
         )
 
@@ -339,5 +337,5 @@ class TestIntegrationWithHttpxClient:
             response = client.get("https://api.example.com/data")
 
         assert response.status_code == 200
-        request = httpx2_mock.calls.last.request
+        request = respx_mock.calls.last.request
         assert request.headers["Authorization"] == "Bearer bearer_token"

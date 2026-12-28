@@ -7,9 +7,9 @@ from threading import Barrier, Event, Lock, Thread
 
 import httpx2
 import pytest
+from httpx2_respx import MockResponse
 from jsonschema import Draft4Validator, FormatChecker
 from pydantic import SecretStr, ValidationError
-from respx import MockResponse
 
 from soar_sdk.apis._es_findings import _create_es_finding, _create_es_findings_bulk
 from soar_sdk.exceptions import (
@@ -168,28 +168,28 @@ def test_complete_payload_matches_openapi(es_schema):
         {"email": {"reporter": {"from": "user@example.com", "to": 123}}},
     ],
 )
-def test_invalid_payload_is_rejected_without_http(httpx2_mock, patch):
+def test_invalid_payload_is_rejected_without_http(respx_mock, patch):
     with pytest.raises(FindingValidationError) as caught:
         _create_es_finding({**MINIMAL, **patch}, base_url=BASE_URL, token=TOKEN)
     assert isinstance(caught.value, ActionFailure)
     assert caught.value.status_code is None
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
 
 
-def test_mutated_model_is_revalidated(httpx2_mock):
+def test_mutated_model_is_revalidated(respx_mock):
     finding = CreateFindingRequest(**MINIMAL)
     finding.security_domain = None
     with pytest.raises(FindingValidationError):
         _create_es_finding(finding, base_url=BASE_URL, token=TOKEN)
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
 
 
 def test_unencodable_item_does_not_abort_the_batch(
-    app_with_action, monkeypatch, httpx2_mock
+    app_with_action, monkeypatch, respx_mock
 ):
     api = app_with_action.soar_client
     monkeypatch.setattr(api, "_get_es_finding_context", lambda: (BASE_URL, TOKEN))
-    route = httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+    route = respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     response = api.create_findings_bulk([{**MINIMAL, "rule_title": "\ud800"}, MINIMAL])
     assert response["status"] == "partial"
     assert response["results"][0]["error_code"] == "validation"
@@ -199,7 +199,7 @@ def test_unencodable_item_does_not_abort_the_batch(
 
 @pytest.mark.parametrize("operation", ["create_finding", "create_findings_bulk"])
 def test_existing_api_adapts_legacy_payload_without_mutation(
-    app_with_action, monkeypatch, httpx2_mock, es_schema, operation
+    app_with_action, monkeypatch, respx_mock, es_schema, operation
 ):
     from soar_sdk.models.finding import (
         DrilldownDashboard,
@@ -236,7 +236,7 @@ def test_existing_api_adapts_legacy_payload_without_mutation(
     original = json.loads(json.dumps(payload))
     api = app_with_action.soar_client
     monkeypatch.setattr(api, "_get_es_finding_context", lambda: (BASE_URL, TOKEN))
-    route = httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+    route = respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     result = getattr(api, operation)(
         payload if operation == "create_finding" else [payload]
     )
@@ -262,8 +262,8 @@ def test_existing_api_adapts_legacy_payload_without_mutation(
     assert finding.to_dict() == original
 
 
-def test_empty_legacy_additional_fields_and_email_remain_valid(httpx2_mock):
-    route = httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+def test_empty_legacy_additional_fields_and_email_remain_valid(respx_mock):
+    route = respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     _create_es_finding(
         {**MINIMAL, "email": {}, "additional_fields": {}},
         base_url=BASE_URL,
@@ -277,7 +277,7 @@ def test_empty_legacy_additional_fields_and_email_remain_valid(httpx2_mock):
 
 
 @pytest.mark.parametrize("tokens", [None, []])
-def test_legacy_dashboard_optional_tokens(httpx2_mock, tokens):
+def test_legacy_dashboard_optional_tokens(respx_mock, tokens):
     payload = {
         **MINIMAL,
         "drilldown_dashboards": [
@@ -290,7 +290,7 @@ def test_legacy_dashboard_optional_tokens(httpx2_mock, tokens):
         ],
     }
     original = json.loads(json.dumps(payload))
-    route = httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+    route = respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     _create_es_finding(payload, base_url=BASE_URL, token=TOKEN)
     expected = {"name": "Mail", "dashboard": "security/mail"}
     if tokens is not None:
@@ -314,10 +314,10 @@ def test_legacy_dashboard_optional_tokens(httpx2_mock, tokens):
         ],
     ],
 )
-def test_es_dashboard_payloads_are_not_rewritten(httpx2_mock, dashboards):
+def test_es_dashboard_payloads_are_not_rewritten(respx_mock, dashboards):
     payload = {**MINIMAL, "drilldown_dashboards": dashboards}
     original = json.loads(json.dumps(payload))
-    route = httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+    route = respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     _create_es_finding(payload, base_url=BASE_URL, token=TOKEN)
     assert json.loads(route.calls[0].request.content) == original
     assert payload == original
@@ -344,12 +344,12 @@ def test_es_dashboard_payloads_are_not_rewritten(httpx2_mock, dashboards):
         {"app": "search", "dashboard_id": "mail", "name": "Mail", "unexpected": "x"},
     ],
 )
-def test_malformed_legacy_dashboards_fail_without_http(httpx2_mock, dashboard):
+def test_malformed_legacy_dashboards_fail_without_http(respx_mock, dashboard):
     payload = {**MINIMAL, "drilldown_dashboards": [dashboard]}
     original = json.loads(json.dumps(payload))
     with pytest.raises(FindingValidationError):
         _create_es_finding(payload, base_url=BASE_URL, token=TOKEN)
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
     assert payload == original
 
 
@@ -412,9 +412,9 @@ def test_classic_proxy_receives_original_legacy_payload(
 )
 @pytest.mark.parametrize("secret", [TOKEN, SecretStr(TOKEN)])
 def test_create_uses_existing_api_and_separate_auth(
-    app_with_action, httpx2_mock, monkeypatch, base_url, secret
+    app_with_action, respx_mock, monkeypatch, base_url, secret
 ):
-    route = httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+    route = respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     api = app_with_action.soar_client
     monkeypatch.setattr(api, "_get_es_finding_context", lambda: (base_url, secret))
     assert api.create_finding(CreateFindingRequest(**MINIMAL).to_dict()) == CREATED
@@ -427,8 +427,8 @@ def test_create_uses_existing_api_and_separate_auth(
     assert TOKEN not in repr(vars(api))
 
 
-def test_explicit_timeout_and_false_values_are_preserved(httpx2_mock):
-    route = httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+def test_explicit_timeout_and_false_values_are_preserved(respx_mock):
+    route = respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     _create_es_finding(
         {**MINIMAL, "launch_automation": False, "run_threat_analysis": False},
         base_url=BASE_URL,
@@ -462,10 +462,10 @@ def test_explicit_timeout_and_false_values_are_preserved(httpx2_mock):
         {"timeout": float("inf")},
     ],
 )
-def test_invalid_connection_configuration_does_not_send_request(httpx2_mock, changes):
+def test_invalid_connection_configuration_does_not_send_request(respx_mock, changes):
     with pytest.raises(FindingConfigurationError):
         _create_es_finding(MINIMAL, **{"base_url": BASE_URL, "token": TOKEN, **changes})
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
 
 
 @pytest.mark.parametrize(
@@ -488,10 +488,10 @@ def test_invalid_connection_configuration_does_not_send_request(httpx2_mock, cha
     ],
 )
 def test_status_mapping_does_not_retry_redirect_or_expose_response(
-    httpx2_mock, caplog, status, exception, code
+    respx_mock, caplog, status, exception, code
 ):
     caplog.set_level("DEBUG")
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         status,
         text=f"upstream echoed {TOKEN}",
         headers={"Location": "https://elsewhere.example"},
@@ -517,10 +517,10 @@ def test_status_mapping_does_not_retry_redirect_or_expose_response(
     ],
 )
 def test_transport_exceptions_are_not_retained(
-    httpx2_mock, caplog, error_type, exception
+    respx_mock, caplog, error_type, exception
 ):
     caplog.set_level("DEBUG")
-    route = httpx2_mock.post(ENDPOINT).mock(
+    route = respx_mock.post(ENDPOINT).mock(
         side_effect=error_type(f"transport echoed {TOKEN}")
     )
     with pytest.raises(exception) as caught:
@@ -577,8 +577,8 @@ def test_tls_error_exposes_only_safe_reason(mocker, ssl_error, verify_code, reas
         {**CREATED, "finding_id": TOKEN},
     ],
 )
-def test_invalid_or_credential_echoing_success_is_rejected(httpx2_mock, body):
-    httpx2_mock.post(ENDPOINT).respond(201, json=body)
+def test_invalid_or_credential_echoing_success_is_rejected(respx_mock, body):
+    respx_mock.post(ENDPOINT).respond(201, json=body)
     with pytest.raises(
         FindingAPIError, match="Invalid ES finding creation response"
     ) as caught:
@@ -587,15 +587,15 @@ def test_invalid_or_credential_echoing_success_is_rejected(httpx2_mock, body):
     assert TOKEN not in str(caught.value)
 
 
-def test_invalid_json_is_rejected(httpx2_mock):
-    httpx2_mock.post(ENDPOINT).respond(201, text="<html>not JSON</html>")
+def test_invalid_json_is_rejected(respx_mock):
+    respx_mock.post(ENDPOINT).respond(201, text="<html>not JSON</html>")
     with pytest.raises(FindingAPIError):
         _create_es_finding(MINIMAL, base_url=BASE_URL, token=TOKEN)
 
 
-def test_only_id_is_returned_and_extra_response_fields_are_ignored(httpx2_mock, caplog):
+def test_only_id_is_returned_and_extra_response_fields_are_ignored(respx_mock, caplog):
     caplog.set_level("DEBUG")
-    httpx2_mock.post(ENDPOINT).respond(201, json={**CREATED, "unexpected": TOKEN})
+    respx_mock.post(ENDPOINT).respond(201, json={**CREATED, "unexpected": TOKEN})
     result = _create_es_finding(MINIMAL, base_url=BASE_URL, token=TOKEN)
     assert result == CREATED
     assert TOKEN not in json.dumps(result)
@@ -634,7 +634,7 @@ def test_response_model_matches_schema(es_schema):
 
 
 def test_existing_bulk_api_has_ordered_results_and_opaque_ids(
-    app_with_action, monkeypatch, httpx2_mock
+    app_with_action, monkeypatch, respx_mock
 ):
     api = app_with_action.soar_client
     monkeypatch.setattr(api, "_get_es_finding_context", lambda: (BASE_URL, TOKEN))
@@ -647,7 +647,7 @@ def test_existing_bulk_api_has_ordered_results_and_opaque_ids(
             201, json={**CREATED, "finding_id": f"{title}@@notable@@id"}
         )
 
-    route = httpx2_mock.post(ENDPOINT).mock(side_effect=respond)
+    route = respx_mock.post(ENDPOINT).mock(side_effect=respond)
     response = api.create_findings_bulk(
         [
             {**MINIMAL, "rule_title": title} if title else {}
@@ -832,7 +832,7 @@ def test_direct_bulk_reuses_tcp_connections():
 def test_direct_bulk_empty_success_and_failure(
     app_with_action,
     monkeypatch,
-    httpx2_mock,
+    respx_mock,
     findings,
     expected_status,
     expected_created,
@@ -840,7 +840,7 @@ def test_direct_bulk_empty_success_and_failure(
     api = app_with_action.soar_client
     monkeypatch.setattr(api, "_get_es_finding_context", lambda: (BASE_URL, TOKEN))
     if expected_created:
-        httpx2_mock.post(ENDPOINT).respond(201, json=CREATED)
+        respx_mock.post(ENDPOINT).respond(201, json=CREATED)
     result = api.create_findings_bulk(findings)
     assert result["status"] == expected_status
     assert result["created"] == expected_created
@@ -850,13 +850,13 @@ def test_direct_bulk_empty_success_and_failure(
 
 @pytest.mark.parametrize("container_ids", [[], [42], [None]])
 def test_direct_bulk_rejects_classic_container_ids(
-    app_with_action, monkeypatch, httpx2_mock, container_ids
+    app_with_action, monkeypatch, respx_mock, container_ids
 ):
     api = app_with_action.soar_client
     monkeypatch.setattr(api, "_get_es_finding_context", lambda: (BASE_URL, TOKEN))
     with pytest.raises(FindingConfigurationError, match="container IDs"):
         api.create_findings_bulk([MINIMAL], container_ids=container_ids)
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
 
 
 @pytest.mark.parametrize("operation", ["create_finding", "create_findings_bulk"])
@@ -876,7 +876,7 @@ def test_context_failure_never_falls_back_to_classic(
 
 
 def test_context_is_resolved_per_operation_without_cached_credentials(
-    app_with_action, mocker, httpx2_mock
+    app_with_action, mocker, respx_mock
 ):
     api = app_with_action.soar_client
     context = mocker.patch.object(
@@ -884,9 +884,7 @@ def test_context_is_resolved_per_operation_without_cached_credentials(
         "_get_es_finding_context",
         side_effect=[(BASE_URL, "first-token"), (BASE_URL, "second-token")],
     )
-    route = httpx2_mock.post(ENDPOINT).respond(
-        201, json={**CREATED, "risk_score": "90"}
-    )
+    route = respx_mock.post(ENDPOINT).respond(201, json={**CREATED, "risk_score": "90"})
     assert api.create_finding(MINIMAL) == {**CREATED, "risk_score": "90"}
     assert api.create_finding(MINIMAL) == {**CREATED, "risk_score": "90"}
     assert context.call_count == 2
@@ -897,7 +895,7 @@ def test_context_is_resolved_per_operation_without_cached_credentials(
     assert "Authorization" not in api.client.headers
 
 
-def test_direct_bulk_retains_existing_limit(app_with_action, mocker, httpx2_mock):
+def test_direct_bulk_retains_existing_limit(app_with_action, mocker, respx_mock):
     api = app_with_action.soar_client
     context = mocker.patch.object(
         api, "_get_es_finding_context", return_value=(BASE_URL, TOKEN)
@@ -905,13 +903,13 @@ def test_direct_bulk_retains_existing_limit(app_with_action, mocker, httpx2_mock
     with pytest.raises(ValueError, match="Maximum 25"):
         api.create_findings_bulk([MINIMAL] * 26)
     context.assert_not_called()
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
 
 
 @pytest.mark.parametrize(
     "body", [{**CREATED, "_time": TOKEN}, {**CREATED, "email": {"body": TOKEN}}]
 )
-def test_token_in_known_success_fields_is_rejected(httpx2_mock, body):
-    httpx2_mock.post(ENDPOINT).respond(201, json=body)
+def test_token_in_known_success_fields_is_rejected(respx_mock, body):
+    respx_mock.post(ENDPOINT).respond(201, json=body)
     with pytest.raises(FindingAPIError):
         _create_es_finding(MINIMAL, base_url=BASE_URL, token=TOKEN)

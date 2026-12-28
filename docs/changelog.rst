@@ -12,6 +12,11 @@ bugfix.
 .. dropdown:: SDK 10
    :open:
 
+   .. rubric:: 10.1.2 (2026-12-23)
+
+   * Fix: Use the SOAR CA bundle for TLS clients created during SDK actions when no
+     explicit CA file or directory is configured.
+
    .. rubric:: 10.1.1 (2026-12-15)
 
    * Fix: Pass the action name and app run ID to Vault when saving email

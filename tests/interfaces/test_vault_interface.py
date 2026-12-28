@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from httpx2 import RequestError
-from respx import MockResponse
+from httpx2_respx import MockResponse
 
 from soar_sdk.apis.utils import get_request_iter_pages
 from soar_sdk.app_client import BasicAuth
@@ -330,14 +330,14 @@ def test_vault_lookup_encodes_exact_rest_filters(app_connector, mock_get_vault):
     assert params["_filter_container_id"] == "1"
 
 
-def test_vault_lookup_with_malformed_id_makes_no_request(app_connector, httpx2_mock):
+def test_vault_lookup_with_malformed_id_makes_no_request(app_connector, respx_mock):
     assert (
         app_connector.vault.get_attachment(
             vault_id="not-a-vault-id", file_name="report.txt", container_id=1
         )
         == []
     )
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
 
 
 def test_offline_vault_lookup_matches_all_supplied_criteria(app_connector):

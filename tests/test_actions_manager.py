@@ -1,4 +1,6 @@
+import os
 from collections.abc import AsyncGenerator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -61,6 +63,42 @@ def test_action_called_with_returned_simple_result(
     example_provider.handle(simple_action_input)
 
     assert mock_function.call_count == 1
+
+
+def test_action_ca_fallback_uses_platform_path_after_asset_overrides(
+    example_app: App,
+    simple_action_input: InputSpecification,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: pytest_mock.MockerFixture,
+):
+    manager = example_app.actions_manager
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/platform.pem")
+    captured = []
+
+    @contextmanager
+    def ca_defaults(bundle):
+        captured.append((bundle, os.environ["REQUESTS_CA_BUNDLE"]))
+        yield
+
+    def run(_payload, _handle):
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/asset.pem")
+        manager.handle_action({})
+        return "ok"
+
+    @example_app.action()
+    def test_action(params: Params) -> ActionOutput:
+        return ActionOutput()
+
+    mocker.patch.object(manager, "_handle_action", side_effect=run)
+    mocker.patch.object(manager, "get_action_identifier", return_value="test_action")
+    mocker.patch("soar_sdk.actions_manager._uses_platform_base_connector", True)
+    mocker.patch(
+        "soar_sdk.actions_manager.platform_ca_defaults", side_effect=ca_defaults
+    )
+
+    assert manager.handle(simple_action_input) == "ok"
+    assert captured == [("/platform.pem", "/asset.pem")]
+    assert manager._platform_ca_bundle is None
 
 
 def test_action_called_with_multiple_results_set(

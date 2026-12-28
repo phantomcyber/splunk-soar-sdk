@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
-from respx import MockResponse
+from httpx2_respx import MockResponse
 
 from soar_sdk.abstract import SOARClient
 from soar_sdk.app import App

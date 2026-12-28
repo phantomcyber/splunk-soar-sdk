@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import httpx2
 import pytest
+from httpx2_respx import MockResponse
 from pydantic import SecretStr
-from respx import MockResponse
 
 from soar_sdk.asset_state import AssetState
 from soar_sdk.exceptions import FindingConfigurationError
@@ -171,7 +171,7 @@ def associations(poll_attachments):
 
 
 def test_gateway_poll_exposes_no_token_and_the_bundle_origin(
-    direct_app, gateway, httpx2_mock
+    direct_app, gateway, respx_mock
 ):
     run = run_poll(direct_app, ["a"])
     assert run.ok
@@ -186,7 +186,7 @@ def test_gateway_poll_exposes_no_token_and_the_bundle_origin(
 
 @pytest.mark.parametrize("close_fails", [False, True], ids=["closes", "close-fails"])
 def test_probe_is_closed_immediately_even_when_its_close_fails(
-    direct_app, monkeypatch, httpx2_mock, caplog, capsys, close_fails
+    direct_app, monkeypatch, respx_mock, caplog, capsys, close_fails
 ):
     # Only the probe (the first transport) gets the failing close; the write
     # transport is configured from inside the generator, after the probe.
@@ -215,7 +215,7 @@ def test_probe_is_closed_immediately_even_when_its_close_fails(
     ids=["raising", "non-transport", "closable-non-transport"],
 )
 def test_broken_probe_fails_safely_before_the_generator_runs(
-    direct_app, gateway, httpx2_mock, caplog, capsys, returns
+    direct_app, gateway, respx_mock, caplog, capsys, returns
 ):
     if returns == "raises":
         gateway.raises = RuntimeError(SECRET)
@@ -234,11 +234,11 @@ def test_broken_probe_fails_safely_before_the_generator_runs(
     result = outcome(direct_app)
     assert result.get_message() == SETUP_MESSAGE
     assert SECRET not in repr(vars(result)) + all_output(caplog, capsys)
-    assert len(httpx2_mock.calls) == 0
+    assert len(respx_mock.calls) == 0
 
 
 def test_a_raising_factory_attribute_lookup_fails_the_probe_safely(
-    direct_app, monkeypatch, httpx2_mock, caplog, capsys
+    direct_app, monkeypatch, respx_mock, caplog, capsys
 ):
     monkeypatch.setitem(sys.modules, "es_poll_api", RaisingBridge())
     caplog.set_level(logging.DEBUG)
@@ -254,13 +254,13 @@ def test_a_raising_factory_attribute_lookup_fails_the_probe_safely(
     result = outcome(direct_app)
     assert result.get_message() == SETUP_MESSAGE
     assert SECRET not in repr(vars(result)) + all_output(caplog, capsys)
-    assert len(httpx2_mock.calls) == 0
+    assert len(respx_mock.calls) == 0
 
 
 @pytest.mark.parametrize("token", [PLACEHOLDER, SecretStr(PLACEHOLDER)])
 @pytest.mark.parametrize("variant", ["plain-context", "selected-none"])
 def test_placeholder_context_without_a_transport_is_rejected_by_the_decorator(
-    direct_app, gateway, httpx2_mock, client_spy, monkeypatch, variant, token
+    direct_app, gateway, respx_mock, client_spy, monkeypatch, variant, token
 ):
     if variant == "selected-none":
         gateway.returns = None  # bridge-marked context, factory returns None
@@ -284,16 +284,16 @@ def test_placeholder_context_without_a_transport_is_rejected_by_the_decorator(
     assert ran == []
     assert outcome(direct_app).get_message() == CONTEXT_MESSAGE
     assert PLACEHOLDER not in repr(vars(outcome(direct_app)))
-    assert len(httpx2_mock.calls) == 0
+    assert len(respx_mock.calls) == 0
     assert client_spy == []
 
 
 def test_selected_factory_returning_none_with_a_real_token_polls_directly(
-    direct_app, monkeypatch, httpx2_mock, client_spy
+    direct_app, monkeypatch, respx_mock, client_spy
 ):
     bridge = CountingBridge(monkeypatch, context=(ORIGIN, REAL_TOKEN))
     bridge.returns = None
-    httpx2_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
+    respx_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
     run = run_poll(direct_app, ["a"])
     assert run.ok
     (token, base_url) = run.ran[0]
@@ -302,7 +302,7 @@ def test_selected_factory_returning_none_with_a_real_token_polls_directly(
     assert rows(run)[0]["finding_id"] == "id-a"
     assert bridge.calls == 2  # the probe and the write both consulted the factory
     assert len(client_spy) == 1  # one direct client for the single create
-    request = httpx2_mock.calls.last.request
+    request = respx_mock.calls.last.request
     assert request.headers["Authorization"] == f"Bearer {REAL_TOKEN}"
 
 
@@ -316,7 +316,7 @@ def test_selected_factory_returning_none_with_a_real_token_polls_directly(
     ids=["super-override", "class-replacement", "instance-replacement"],
 )
 def test_delegating_overrides_are_gateway_paired_in_the_decorated_poll(
-    direct_app, gateway, httpx2_mock, client_spy, monkeypatch, delegate
+    direct_app, gateway, respx_mock, client_spy, monkeypatch, delegate
 ):
     delegate(direct_app.soar_client, monkeypatch)
     run = run_poll(direct_app, ["a"])
@@ -360,7 +360,7 @@ def flaky_bridge(monkeypatch, after):
 
 
 def test_handle_survives_a_real_context_failure_without_classic_fall_through(
-    direct_app, simple_action_input, mocker, monkeypatch, httpx2_mock, caplog, capsys
+    direct_app, simple_action_input, mocker, monkeypatch, respx_mock, caplog, capsys
 ):
     app = direct_app
     mocker.stop(app.actions_manager.add_result)
@@ -391,19 +391,19 @@ def test_handle_survives_a_real_context_failure_without_classic_fall_through(
         "es_poll_api",
         SimpleNamespace(get_es_context=lambda: (ORIGIN, REAL_TOKEN)),
     )
-    httpx2_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
+    respx_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
     assert poll(OnESPollParams())
     assert len(ran) == 1
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_handle_does_not_leak_a_failure_into_the_next_call(
-    direct_app, simple_action_input, mocker, monkeypatch, httpx2_mock
+    direct_app, simple_action_input, mocker, monkeypatch, respx_mock
 ):
     app = direct_app
     mocker.stop(app.actions_manager.add_result)
     flaky_bridge(monkeypatch, after=(ORIGIN, REAL_TOKEN))
-    httpx2_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
+    respx_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -415,16 +415,16 @@ def test_handle_does_not_leak_a_failure_into_the_next_call(
     assert app.actions_manager.get_action_results()[-1].get_status()
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_handle_clears_the_recorded_context_error_on_exceptional_exits(
-    direct_app, simple_action_input, mocker, monkeypatch, httpx2_mock
+    direct_app, simple_action_input, mocker, monkeypatch, respx_mock
 ):
     from soar_sdk.app import App
 
     app = direct_app
     mocker.stop(app.actions_manager.add_result)
     flaky_bridge(monkeypatch, after=(ORIGIN, REAL_TOKEN))
-    httpx2_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
+    respx_mock.post(DIRECT_ENDPOINT).mock(side_effect=direct_created)
     ran = []
 
     @app.on_es_poll()
@@ -452,7 +452,7 @@ def test_handle_clears_the_recorded_context_error_on_exceptional_exits(
 
 @pytest.mark.parametrize("mode", ["raises", "none-with-placeholder"])
 def test_initial_create_time_setup_failure_reports_safely_and_rolls_back(
-    direct_app, monkeypatch, httpx2_mock, client_spy, caplog, capsys, mode
+    direct_app, monkeypatch, respx_mock, client_spy, caplog, capsys, mode
 ):
     bridge = CountingBridge(
         monkeypatch,
@@ -464,7 +464,7 @@ def test_initial_create_time_setup_failure_reports_safely_and_rolls_back(
     assert run.result.get_summary()["polling_failed"] is True
     assert bridge.calls == 2  # the probe, then the failing create-time acquisition
     assert all(not t.requests for t in bridge.transports)
-    assert len(httpx2_mock.calls) == 0
+    assert len(respx_mock.calls) == 0
     assert client_spy == []  # no direct client was built before the rejection
     assert "cursor" not in run.state.get_all()  # checkpoint rolled back
     assert not run.state.in_transaction
@@ -474,7 +474,7 @@ def test_initial_create_time_setup_failure_reports_safely_and_rolls_back(
 @pytest.mark.parametrize("pending", [2, 1], ids=["two-pending", "singleton-pending"])
 @pytest.mark.parametrize("mode", ["raises", "none-with-placeholder"])
 def test_retry_time_transport_failure_preserves_earlier_rows(
-    direct_app, poll_attachments, monkeypatch, httpx2_mock, client_spy, mode, pending
+    direct_app, poll_attachments, monkeypatch, respx_mock, client_spy, mode, pending
 ):
     titles = ["a", "b", "c"][: pending + 1]
     script = Script({"a": [201], "b": [503], "c": [503]})
@@ -508,7 +508,7 @@ def test_retry_time_transport_failure_preserves_earlier_rows(
 
 @pytest.mark.parametrize("mode", ["raises", "none-with-placeholder"])
 def test_retry_time_setup_failure_preserves_a_gateway_unknown_row_with_a_success(
-    direct_app, poll_attachments, monkeypatch, httpx2_mock, mode
+    direct_app, poll_attachments, monkeypatch, respx_mock, mode
 ):
     script = Script({"a": [201], "b": [504]})
     bridge = CountingBridge(
@@ -534,7 +534,7 @@ def test_retry_time_setup_failure_preserves_a_gateway_unknown_row_with_a_success
 
 
 def test_retry_time_client_construction_failure_preserves_earlier_rows(
-    direct_app, poll_attachments, monkeypatch, httpx2_mock
+    direct_app, poll_attachments, monkeypatch, respx_mock
 ):
     script = Script({"a": [201], "b": [503]})
     bridge = CountingBridge(monkeypatch, handler=script)
@@ -567,7 +567,7 @@ def test_retry_time_client_construction_failure_preserves_earlier_rows(
 
 
 def test_adapter_context_with_a_real_token_is_not_hidden_by_an_available_bridge(
-    direct_app, gateway, httpx2_mock, monkeypatch
+    direct_app, gateway, respx_mock, monkeypatch
 ):
     adapter = "https://adapter.example:8089"
     monkeypatch.setattr(
@@ -575,7 +575,7 @@ def test_adapter_context_with_a_real_token_is_not_hidden_by_an_available_bridge(
         "_get_es_finding_context",
         lambda: (adapter, "adapter-token"),
     )
-    route = httpx2_mock.post(
+    route = respx_mock.post(
         adapter + "/servicesNS/nobody/missioncontrol/public/v2/findings"
     ).mock(side_effect=direct_created)
     run = run_poll(direct_app, ["a"])
@@ -589,7 +589,7 @@ def test_adapter_context_with_a_real_token_is_not_hidden_by_an_available_bridge(
 
 
 def test_direct_mode_retry_time_context_failure_still_aborts_and_rolls_back(
-    direct_app, monkeypatch, httpx2_mock
+    direct_app, monkeypatch, respx_mock
 ):
     monkeypatch.setitem(
         sys.modules, "es_poll_api", SimpleNamespace(get_es_context=lambda: None)
@@ -611,7 +611,7 @@ def test_direct_mode_retry_time_context_failure_still_aborts_and_rolls_back(
             return direct_created(request)
         return MockResponse(responses[title])
 
-    httpx2_mock.post(DIRECT_ENDPOINT).mock(side_effect=respond)
+    respx_mock.post(DIRECT_ENDPOINT).mock(side_effect=respond)
     run = run_poll(direct_app, ["a", "b"])
     assert run.result.get_summary()["polling_failed"] is True
     assert run.result.get_data() == []  # no rows were processed
@@ -636,7 +636,7 @@ def test_direct_mode_retry_time_context_failure_still_aborts_and_rolls_back(
     ],
 )
 def test_gateway_attempt_history_and_final_row(
-    direct_app, gateway, httpx2_mock, steps, attempts, success, code, status
+    direct_app, gateway, respx_mock, steps, attempts, success, code, status
 ):
     script = Script({"a": steps})
     gateway.transport_args = {"handler": script}
@@ -655,7 +655,7 @@ def test_gateway_attempt_history_and_final_row(
     assert run.state["cursor"] == 1  # checkpoint committed
 
 
-def test_direct_mode_still_reports_the_latest_row(direct_app, monkeypatch, httpx2_mock):
+def test_direct_mode_still_reports_the_latest_row(direct_app, monkeypatch, respx_mock):
     monkeypatch.setitem(
         sys.modules,
         "es_poll_api",
@@ -669,7 +669,7 @@ def test_direct_mode_still_reports_the_latest_row(direct_app, monkeypatch, httpx
             raise httpx2.ReadTimeout("slow")
         return MockResponse(403)
 
-    httpx2_mock.post(DIRECT_ENDPOINT).mock(side_effect=respond)
+    respx_mock.post(DIRECT_ENDPOINT).mock(side_effect=respond)
     run = run_poll(direct_app, ["a"])
     row = rows(run)[0]
     assert len(sends) == 2
@@ -678,7 +678,7 @@ def test_direct_mode_still_reports_the_latest_row(direct_app, monkeypatch, httpx
 
 
 def test_final_unknown_outcome_leaves_attachments_unlinked_and_advances(
-    direct_app, poll_attachments, gateway, httpx2_mock, caplog, capsys
+    direct_app, poll_attachments, gateway, respx_mock, caplog, capsys
 ):
     script = Script({"a": [504]})
     gateway.transport_args = {"handler": script}
@@ -700,7 +700,7 @@ def test_final_unknown_outcome_leaves_attachments_unlinked_and_advances(
 
 
 def test_post_write_close_failure_keeps_results_attachments_and_checkpoint(
-    direct_app, poll_attachments, gateway, httpx2_mock
+    direct_app, poll_attachments, gateway, respx_mock
 ):
     gateway.transport_args = {
         "close_error": RuntimeError(SECRET),
@@ -717,7 +717,7 @@ def test_post_write_close_failure_keeps_results_attachments_and_checkpoint(
 
 
 def test_oversized_request_is_attempted_once_and_a_post_execution_413_too(
-    direct_app, gateway, httpx2_mock
+    direct_app, gateway, respx_mock
 ):
     posts = []
     executed = []
@@ -778,7 +778,7 @@ def test_oversized_request_is_attempted_once_and_a_post_execution_413_too(
     ],
 )
 def test_gateway_poll_uses_only_a_same_origin_attachment_reference_route(
-    direct_app, poll_attachments, gateway, httpx2_mock, monkeypatch, reference, accepted
+    direct_app, poll_attachments, gateway, respx_mock, monkeypatch, reference, accepted
 ):
     sent = []
 
@@ -811,7 +811,7 @@ def test_gateway_poll_uses_only_a_same_origin_attachment_reference_route(
 
 
 def test_deduplicated_replay_links_the_replay_uploads_not_the_stored_references(
-    direct_app, poll_attachments, gateway, httpx2_mock, monkeypatch
+    direct_app, poll_attachments, gateway, respx_mock, monkeypatch
 ):
     """The finding keeps its original references; links follow the replay's uploads."""
     stored = {}

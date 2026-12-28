@@ -1,6 +1,6 @@
 import httpx2
 import pytest
-from respx import MockResponse
+from httpx2_respx import MockResponse
 
 from soar_sdk.auth.client import CertificateOAuthClient, OAuthClientError
 from soar_sdk.auth.models import CertificateCredentials, OAuthConfig
@@ -86,8 +86,8 @@ class TestCertificateOAuthClientInit:
 
 
 class TestFetchTokenWithCertificate:
-    def test_fetch_token_success(self, httpx2_mock, certificate_client):
-        route = httpx2_mock.post(
+    def test_fetch_token_success(self, respx_mock, certificate_client):
+        route = respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).respond(
             200,
@@ -113,7 +113,7 @@ class TestFetchTokenWithCertificate:
         )
 
     def test_fetch_token_without_scope(
-        self, httpx2_mock, mock_auth_state, certificate_credentials
+        self, respx_mock, mock_auth_state, certificate_credentials
     ):
         config = OAuthConfig(
             client_id="test_client_id",
@@ -123,7 +123,7 @@ class TestFetchTokenWithCertificate:
             config, mock_auth_state, certificate_credentials
         )
 
-        route = httpx2_mock.post(
+        route = respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).respond(
             200,
@@ -135,8 +135,8 @@ class TestFetchTokenWithCertificate:
         request = route.calls.last.request
         assert b"scope=" not in request.content
 
-    def test_fetch_token_without_extra_params(self, httpx2_mock, certificate_client):
-        route = httpx2_mock.post(
+    def test_fetch_token_without_extra_params(self, respx_mock, certificate_client):
+        route = respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).respond(
             200,
@@ -146,8 +146,8 @@ class TestFetchTokenWithCertificate:
         certificate_client.fetch_token_with_certificate()
         assert route.calls.last is not None
 
-    def test_fetch_token_includes_scope(self, httpx2_mock, certificate_client):
-        route = httpx2_mock.post(
+    def test_fetch_token_includes_scope(self, respx_mock, certificate_client):
+        route = respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).respond(
             200,
@@ -159,8 +159,8 @@ class TestFetchTokenWithCertificate:
         request = route.calls.last.request
         assert b"scope=" in request.content
 
-    def test_fetch_token_with_extra_params(self, httpx2_mock, certificate_client):
-        route = httpx2_mock.post(
+    def test_fetch_token_with_extra_params(self, respx_mock, certificate_client):
+        route = respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).respond(
             200,
@@ -175,9 +175,9 @@ class TestFetchTokenWithCertificate:
         assert b"resource=" in request.content
 
     def test_fetch_token_stores_token(
-        self, httpx2_mock, certificate_client, mock_auth_state
+        self, respx_mock, certificate_client, mock_auth_state
     ):
-        httpx2_mock.post(
+        respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).respond(
             200,
@@ -190,8 +190,8 @@ class TestFetchTokenWithCertificate:
         assert "oauth" in state_data
         assert state_data["oauth"]["token"]["access_token"] == "stored_token"
 
-    def test_fetch_token_http_error(self, httpx2_mock, certificate_client):
-        httpx2_mock.post(
+    def test_fetch_token_http_error(self, respx_mock, certificate_client):
+        respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).respond(
             401,
@@ -205,8 +205,8 @@ class TestFetchTokenWithCertificate:
             certificate_client.fetch_token_with_certificate()
         assert "Certificate validation failed" in str(exc_info.value)
 
-    def test_fetch_token_network_error(self, httpx2_mock, certificate_client):
-        httpx2_mock.post(
+    def test_fetch_token_network_error(self, respx_mock, certificate_client):
+        respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).mock(side_effect=httpx2.ConnectError("Connection failed"))
 
@@ -216,7 +216,7 @@ class TestFetchTokenWithCertificate:
 
 
 class TestJWTAssertion:
-    def test_jwt_contains_required_claims(self, httpx2_mock, certificate_client):
+    def test_jwt_contains_required_claims(self, respx_mock, certificate_client):
         import jwt
 
         captured_assertion = None
@@ -232,7 +232,7 @@ class TestJWTAssertion:
                     captured_assertion = unquote(captured_assertion)
             return MockResponse(200, json={"access_token": "token", "expires_in": 3600})
 
-        httpx2_mock.post(
+        respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).mock(side_effect=capture_request)
 
@@ -255,7 +255,7 @@ class TestJWTAssertion:
         assert "iat" in decoded
         assert "jti" in decoded
 
-    def test_jwt_header_contains_thumbprint(self, httpx2_mock, certificate_client):
+    def test_jwt_header_contains_thumbprint(self, respx_mock, certificate_client):
         import jwt
 
         captured_assertion = None
@@ -271,7 +271,7 @@ class TestJWTAssertion:
                     captured_assertion = unquote(captured_assertion)
             return MockResponse(200, json={"access_token": "token", "expires_in": 3600})
 
-        httpx2_mock.post(
+        respx_mock.post(
             "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
         ).mock(side_effect=capture_request)
 

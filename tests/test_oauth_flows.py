@@ -36,8 +36,8 @@ class TestClientCredentialsFlow:
             scope=["read", "write"],
         )
 
-    def test_authenticate_success(self, httpx2_mock, cc_flow):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_authenticate_success(self, respx_mock, cc_flow):
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={
                 "access_token": "cc_access_token",
@@ -51,7 +51,7 @@ class TestClientCredentialsFlow:
         assert token.access_token == "cc_access_token"
         assert token.expires_in == 3600
 
-    def test_authenticate_with_extra_params(self, httpx2_mock, mock_auth_state):
+    def test_authenticate_with_extra_params(self, respx_mock, mock_auth_state):
         flow = ClientCredentialsFlow(
             mock_auth_state,
             client_id="test_client",
@@ -60,7 +60,7 @@ class TestClientCredentialsFlow:
             extra_params={"resource": "https://api.example.com"},
         )
 
-        route = httpx2_mock.post("https://auth.example.com/token").respond(
+        route = respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )
@@ -71,7 +71,7 @@ class TestClientCredentialsFlow:
         assert b"resource=" in request.content
 
     def test_get_token_returns_valid_stored_token(
-        self, httpx2_mock, cc_flow, mock_auth_state
+        self, respx_mock, cc_flow, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -89,7 +89,7 @@ class TestClientCredentialsFlow:
         assert token.access_token == "stored_token"
 
     def test_get_token_fetches_new_when_expired(
-        self, httpx2_mock, cc_flow, mock_auth_state
+        self, respx_mock, cc_flow, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -103,7 +103,7 @@ class TestClientCredentialsFlow:
             }
         )
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "new_token", "expires_in": 3600},
         )
@@ -111,8 +111,8 @@ class TestClientCredentialsFlow:
         token = cc_flow.get_token()
         assert token.access_token == "new_token"
 
-    def test_get_token_fetches_new_when_none(self, httpx2_mock, cc_flow):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_get_token_fetches_new_when_none(self, respx_mock, cc_flow):
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "fresh_token", "expires_in": 3600},
         )
@@ -189,8 +189,8 @@ class TestAuthorizationCodeFlow:
 
         assert "prompt=consent" in url
 
-    def test_exchange_code_for_token(self, httpx2_mock, auth_code_flow):
-        httpx2_mock.post("https://auth.example.com/token").respond(
+    def test_exchange_code_for_token(self, respx_mock, auth_code_flow):
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={
                 "access_token": "exchanged_token",
@@ -204,7 +204,7 @@ class TestAuthorizationCodeFlow:
         assert token.access_token == "exchanged_token"
         assert token.refresh_token == "refresh"
 
-    def test_exchange_code_with_extra_token_params(self, httpx2_mock, mock_auth_state):
+    def test_exchange_code_with_extra_token_params(self, respx_mock, mock_auth_state):
         flow = AuthorizationCodeFlow(
             mock_auth_state,
             asset_id="asset-123",
@@ -215,7 +215,7 @@ class TestAuthorizationCodeFlow:
             extra_token_params={"resource": "https://api.example.com"},
         )
 
-        route = httpx2_mock.post("https://auth.example.com/token").respond(
+        route = respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )
@@ -233,7 +233,7 @@ class TestAuthorizationCodeFlow:
         assert "https://auth.example.com/authorize" in str(exc_info.value)
 
     def test_get_token_returns_valid_token(
-        self, httpx2_mock, auth_code_flow, mock_auth_state
+        self, respx_mock, auth_code_flow, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -251,7 +251,7 @@ class TestAuthorizationCodeFlow:
         assert token.access_token == "stored_token"
 
     def test_get_token_auto_refreshes(
-        self, httpx2_mock, auth_code_flow, mock_auth_state
+        self, respx_mock, auth_code_flow, mock_auth_state
     ):
         mock_auth_state._data.update(
             {
@@ -266,7 +266,7 @@ class TestAuthorizationCodeFlow:
             }
         )
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "refreshed_token", "expires_in": 3600},
         )
@@ -280,7 +280,7 @@ class TestAuthorizationCodeFlow:
         assert client.config.client_id == "test_client"
 
     def test_wait_for_authorization_success(
-        self, httpx2_mock, auth_code_flow, mock_auth_state
+        self, respx_mock, auth_code_flow, mock_auth_state
     ):
         auth_code_flow.get_authorization_url()
 
@@ -290,7 +290,7 @@ class TestAuthorizationCodeFlow:
         session["auth_complete"] = True
         session["auth_code"] = "received_code"
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "waited_token", "expires_in": 3600},
         )
@@ -322,7 +322,7 @@ class TestAuthorizationCodeFlow:
         assert "timed out" in str(exc_info.value)
 
     def test_wait_for_authorization_with_progress_callback(
-        self, httpx2_mock, auth_code_flow, mock_auth_state
+        self, respx_mock, auth_code_flow, mock_auth_state
     ):
         auth_code_flow.get_authorization_url()
 
@@ -336,7 +336,7 @@ class TestAuthorizationCodeFlow:
             session["auth_complete"] = True
             session["auth_code"] = "code"
 
-        httpx2_mock.post("https://auth.example.com/token").respond(
+        respx_mock.post("https://auth.example.com/token").respond(
             200,
             json={"access_token": "token", "expires_in": 3600},
         )

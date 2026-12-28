@@ -120,8 +120,8 @@ class Clients:
 
 
 @pytest.fixture
-def clients(monkeypatch, httpx2_mock):
-    """Observe client construction; httpx2_mock makes any real send fail loudly."""
+def clients(monkeypatch, respx_mock):
+    """Observe client construction; respx_mock makes any real send fail loudly."""
     record = Clients()
     real = httpx2.Client
 
@@ -317,7 +317,7 @@ def test_cleanup_failure_does_not_discard_a_received_response(soar, bridge, clie
 
 
 def test_real_token_with_a_none_factory_falls_back_to_the_direct_client(
-    soar, bridge, clients, monkeypatch, httpx2_mock
+    soar, bridge, clients, monkeypatch, respx_mock
 ):
     bridge.returns = None
     monkeypatch.setitem(
@@ -328,7 +328,7 @@ def test_real_token_with_a_none_factory_falls_back_to_the_direct_client(
             get_es_transport=bridge.get_es_transport,
         ),
     )
-    route = httpx2_mock.post(ENDPOINT).respond(201, content=CREATED)
+    route = respx_mock.post(ENDPOINT).respond(201, content=CREATED)
     assert single_create(soar)["finding_id"] == "id-1"
     assert bridge.calls == 1
     assert len(clients.direct) == 1
@@ -672,14 +672,14 @@ def test_gateway_invalid_success_body_is_an_api_error(soar, bridge, clients, bod
     ],
 )
 def test_direct_mode_keeps_todays_classification(
-    soar, monkeypatch, httpx2_mock, clients, status, error
+    soar, monkeypatch, respx_mock, clients, status, error
 ):
     monkeypatch.setitem(
         sys.modules,
         "es_poll_api",
         SimpleNamespace(get_es_context=lambda: (ORIGIN, REAL_TOKEN)),
     )
-    httpx2_mock.post(ENDPOINT).respond(status)
+    respx_mock.post(ENDPOINT).respond(status)
     with pytest.raises(FindingAPIError) as caught:
         single_create(soar)
     assert type(caught.value) is error
@@ -769,14 +769,14 @@ def test_delegating_overrides_stay_gateway_paired(
 
 @pytest.mark.parametrize("bulk", [False, True])
 def test_plain_adapter_context_goes_direct_with_its_own_token(
-    soar, bridge, clients, monkeypatch, httpx2_mock, bulk
+    soar, bridge, clients, monkeypatch, respx_mock, bulk
 ):
     monkeypatch.setattr(
         soar,
         "_get_es_finding_context",
         lambda: ("https://adapter.example", REAL_TOKEN),
     )
-    route = httpx2_mock.post(
+    route = respx_mock.post(
         "https://adapter.example/servicesNS/nobody/missioncontrol/public/v2/findings"
     ).respond(201, content=CREATED)
     if bulk:
@@ -791,27 +791,27 @@ def test_plain_adapter_context_goes_direct_with_its_own_token(
 @pytest.mark.parametrize("token", [PLACEHOLDER, SecretStr(PLACEHOLDER)])
 @pytest.mark.parametrize("bulk", [False, True])
 def test_repacked_context_with_the_placeholder_fails_closed(
-    soar, bridge, clients, monkeypatch, httpx2_mock, token, bulk
+    soar, bridge, clients, monkeypatch, respx_mock, token, bulk
 ):
     monkeypatch.setattr(soar, "_get_es_finding_context", lambda: (ORIGIN, token))
     with pytest.raises(FindingConfigurationError) as caught:
         soar.create_findings_bulk([FINDING, FINDING]) if bulk else single_create(soar)
     assert caught.value.message == CONTEXT_MESSAGE
-    assert len(httpx2_mock.calls) == 0
+    assert len(respx_mock.calls) == 0
     assert clients.direct == clients.gateway == []
     assert bridge.calls == 0
 
 
 @pytest.mark.parametrize("bulk", [False, True])
 def test_selected_factory_returning_none_with_the_placeholder_fails_before_a_client(
-    soar, bridge, clients, httpx2_mock, bulk
+    soar, bridge, clients, respx_mock, bulk
 ):
     bridge.returns = None
     with pytest.raises(FindingConfigurationError) as caught:
         soar.create_findings_bulk([FINDING, FINDING]) if bulk else single_create(soar)
     assert caught.value.message == CONTEXT_MESSAGE
     assert bridge.calls == 1
-    assert len(httpx2_mock.calls) == 0
+    assert len(respx_mock.calls) == 0
     assert clients.direct == clients.gateway == []
 
 
@@ -838,10 +838,10 @@ def real_token_bridge(bridge, monkeypatch, *, with_factory):
 @pytest.mark.parametrize("failure", ["construct", "close"])
 @pytest.mark.parametrize("count", [1, 3])
 def test_none_factory_matches_no_factory_for_setup_and_cleanup_failures(
-    soar, bridge, clients, monkeypatch, httpx2_mock, failure, count
+    soar, bridge, clients, monkeypatch, respx_mock, failure, count
 ):
     if failure == "close":
-        httpx2_mock.post(ENDPOINT).respond(201, content=CREATED)
+        respx_mock.post(ENDPOINT).respond(201, content=CREATED)
     findings = [dict(FINDING, rule_title=f"t{i}") for i in range(count)]
     seen = []
     for with_factory in (False, True):
@@ -909,10 +909,10 @@ def test_bulk_prepares_every_item_once_before_any_send(soar, bridge, clients, mo
 @pytest.mark.parametrize("bulk", [False, True])
 @pytest.mark.parametrize("with_factory", [False, True])
 def test_a_typed_httpx_error_in_direct_client_exit_is_still_sanitized(
-    soar, bridge, clients, monkeypatch, httpx2_mock, bulk, with_factory
+    soar, bridge, clients, monkeypatch, respx_mock, bulk, with_factory
 ):
     real_token_bridge(bridge, monkeypatch, with_factory=with_factory)
-    httpx2_mock.post(ENDPOINT).respond(201, content=CREATED)
+    respx_mock.post(ENDPOINT).respond(201, content=CREATED)
     clients.close_error = httpx2.ReadTimeout("secret detail")
     if bulk:
         result = soar.create_findings_bulk([FINDING])
