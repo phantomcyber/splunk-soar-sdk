@@ -41,6 +41,8 @@ Key App Methods
 .. automethod:: soar_sdk.app.App.view_handler
 .. automethod:: soar_sdk.app.App.make_request
 
+.. autoclass:: soar_sdk.meta.actions.ActionMap
+
 .. _asset-configuration-label:
 
 Asset Configuration
