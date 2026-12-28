@@ -12,6 +12,10 @@ bugfix.
 .. dropdown:: SDK 10
    :open:
 
+   .. rubric:: 10.1.3 (2026-12-28)
+
+   * Fix: Preserve validated parameters on ``ActionFailure``, use declared parameter aliases in SDK-generated results, and redact sensitive values.
+
    .. rubric:: 10.1.2 (2026-12-23)
 
    * Fix: Use the SOAR CA bundle for TLS clients created during SDK actions when no
