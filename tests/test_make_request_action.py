@@ -177,13 +177,16 @@ def test_make_request_action_raises_exception_propagates(app_with_action: App):
     assert result is False
 
 
-def test_make_request_action_raises_action_failure_propagates(app_with_action: App):
+def test_make_request_action_failure_retains_parameters(app_with_action: App):
     @app_with_action.make_request()
     def http_action(params: MakeRequestParams, asset: ValidAsset) -> MakeRequestOutput:
         raise ActionFailure("error")
 
-    result = http_action(
-        params=MakeRequestParams(http_method="GET", endpoint="/"),
+    params = MakeRequestParams(http_method="GET", endpoint="/")
+    status = http_action(
+        params=params,
         asset=ValidAsset(normal_field="test", another_field=42),
     )
-    assert result is False
+    assert status is False
+    (result,) = app_with_action.actions_manager.get_results()
+    assert result.get_param() == params.model_dump()

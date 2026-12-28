@@ -2,9 +2,9 @@ __lazy_modules__ = {
     "json",
     "os",
     "pathlib",
-    "pydantic",
     "shutil",
     "soar_sdk.abstract",
+    "soar_sdk._platform_ca",
     "soar_sdk.compat",
     "soar_sdk.field_utils",
     "soar_sdk.input_spec",
@@ -26,15 +26,14 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
-
 if TYPE_CHECKING:
     from soar_sdk.abstract import SOARClient
 
+from soar_sdk._platform_ca import platform_ca_defaults
 from soar_sdk.compat import remove_when_soar_newer_than
 from soar_sdk.field_utils import parse_json_schema_extra
 from soar_sdk.input_spec import InputSpecification
-from soar_sdk.logging import getLogger
+from soar_sdk.logging import format_validation_error, getLogger
 from soar_sdk.meta.actions import ActionMeta
 from soar_sdk.shims.phantom.action_result import ActionResult as PhantomActionResult
 from soar_sdk.shims.phantom.base_connector import (
@@ -64,6 +63,7 @@ class ActionsManager(BaseConnector):
         self._soar_client: SOARClient | None = None
         self._enable_action_param_encryption: bool = False
         self._action_param_dec_key: str | None = None
+        self._platform_ca_bundle: str | None = None
 
     def set_soar_client(self, client: "SOARClient") -> None:
         """Set the SOAR client reference for making REST API calls."""
@@ -107,7 +107,13 @@ class ActionsManager(BaseConnector):
         action_id = input_data.identifier
         if self.get_action(action_id):
             self.print_progress_message = True
-            return self._handle_action(input_data.model_dump_json(), handle or 0)
+            # Capture SOAR's path before BaseConnector applies global and asset overrides.
+            if _uses_platform_base_connector:
+                self._platform_ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE")
+            try:
+                return self._handle_action(input_data.model_dump_json(), handle or 0)
+            finally:
+                self._platform_ca_bundle = None
         else:
             raise RuntimeError(
                 f"Action {action_id} not recognized"
@@ -146,12 +152,14 @@ class ActionsManager(BaseConnector):
                         )
             try:
                 params = handler.meta.parameters.model_validate(param)
-            except (ValueError, ValidationError) as e:
+            except ValueError as e:
+                details = format_validation_error(e, handler.meta.parameters)
                 self.save_progress(
-                    f"Validation Error - the params data for action could not be parsed: {e!s}"
+                    f"Validation Error - the params data for action could not be parsed:\n{details}"
                 )
                 return
-            handler(params)
+            with platform_ca_defaults(self._platform_ca_bundle):
+                handler(params)
 
         else:
             raise RuntimeError(f"Action {action_id} not found.")

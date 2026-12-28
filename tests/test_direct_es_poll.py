@@ -8,8 +8,8 @@ from uuid import UUID
 
 import httpx2
 import pytest
+from httpx2_respx import MockResponse
 from pydantic import SecretStr, ValidationError
-from respx import MockResponse
 
 from soar_sdk.apis._es_findings import _get_runtime_es_context
 from soar_sdk.asset_state import AssetState
@@ -55,9 +55,9 @@ def outcome(app):
     return app.actions_manager.add_result.call_args.args[0]
 
 
-def test_create_finding_accepts_explicit_replay_key(direct_app, httpx2_mock):
+def test_create_finding_accepts_explicit_replay_key(direct_app, respx_mock):
     key = UUID("fea4847f-c832-433e-baaa-d137c5d05884")
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         201, json={"finding_id": "existing", "_time": "now"}
     )
     finding = Finding(rule_title="replayed", security_domain="threat").to_dict()
@@ -91,7 +91,7 @@ def test_create_finding_accepts_explicit_replay_key(direct_app, httpx2_mock):
 
 
 def test_parallel_bulk_keeps_each_idempotency_key_with_its_finding(
-    direct_app, httpx2_mock
+    direct_app, respx_mock
 ):
     titles = ["first", "unkeyed", "last"]
     keys = [UUID(int=1), None, UUID(int=3)]
@@ -100,7 +100,7 @@ def test_parallel_bulk_keeps_each_idempotency_key_with_its_finding(
         title = json.loads(request.content)["rule_title"]
         return MockResponse(201, json={"_time": "now", "finding_id": title})
 
-    route = httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    route = respx_mock.post(ENDPOINT).mock(side_effect=create)
     result = direct_app.soar_client.create_findings_bulk(
         [
             Finding(rule_title=title, security_domain="threat").to_dict()
@@ -147,11 +147,11 @@ def test_app_handle_retains_input_validation(direct_app, raw):
 
 
 def test_app_handle_preserves_es_settings_and_returns_ids(
-    direct_app, simple_action_input, httpx2_mock, mocker
+    direct_app, simple_action_input, respx_mock, mocker
 ):
     app = direct_app
     mocker.stop(app.actions_manager.add_result)
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         201, json={"_time": "now", "finding_id": "through-handle"}
     )
 
@@ -177,11 +177,11 @@ def test_app_handle_preserves_es_settings_and_returns_ids(
 
 @pytest.mark.parametrize("asset_defaults", [False, True])
 def test_polling_parameters_supply_es_settings(
-    direct_app, simple_action_input, httpx2_mock, mocker, asset_defaults
+    direct_app, simple_action_input, respx_mock, mocker, asset_defaults
 ):
     app = direct_app
     mocker.stop(app.actions_manager.add_result)
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         201, json={"_time": "now", "finding_id": "polling-settings"}
     )
 
@@ -216,12 +216,12 @@ def test_polling_parameters_supply_es_settings(
     assert app._raw_asset_config.get("ingest") is None
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 @pytest.mark.parametrize(
     "count, limit, expected", [(0, None, 0), (1, None, 1), (28, None, 28), (3, 1, 1)]
 )
 def test_poll_creates_findings_without_soar_calls(
-    direct_app, httpx2_mock, count, limit, expected
+    direct_app, respx_mock, count, limit, expected
 ):
     app = direct_app
     seen = []
@@ -235,7 +235,7 @@ def test_poll_creates_findings_without_soar_calls(
             201, json={"_time": "now", "finding_id": f"finding-{index + 1}"}
         )
 
-    route = httpx2_mock.post(ENDPOINT).mock(side_effect=respond)
+    route = respx_mock.post(ENDPOINT).mock(side_effect=respond)
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -274,14 +274,14 @@ def test_poll_creates_findings_without_soar_calls(
     )
 
 
-def test_async_poll_uses_same_direct_transport(direct_app, httpx2_mock, monkeypatch):
+def test_async_poll_uses_same_direct_transport(direct_app, respx_mock, monkeypatch):
     app = direct_app
     monkeypatch.setitem(
         sys.modules,
         "es_poll_api",
         SimpleNamespace(get_es_context=lambda: (URL, SecretStr(TOKEN))),
     )
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         201, json={"_time": "now", "finding_id": "async-id"}
     )
     closed = []
@@ -302,12 +302,12 @@ def test_async_poll_uses_same_direct_transport(direct_app, httpx2_mock, monkeypa
 
 
 def test_direct_poll_preserves_explicit_analysis_and_automation_flags(
-    direct_app, httpx2_mock
+    direct_app, respx_mock
 ):
     from soar_sdk.models.finding import FindingEmail
 
     app = direct_app
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         201, json={"_time": "now", "finding_id": "flagged"}
     )
 
@@ -560,7 +560,7 @@ def test_uploaded_email_metadata_and_raw_selection_match_across_transports(
     assert email["body"] == "body"
 
 
-def test_partial_failures_are_reported_and_checkpoint_advances(direct_app, httpx2_mock):
+def test_partial_failures_are_reported_and_checkpoint_advances(direct_app, respx_mock):
     app = direct_app
     state = AssetState(app.actions_manager, "ingest", "1")
     app.asset._ingest_state = state
@@ -573,7 +573,7 @@ def test_partial_failures_are_reported_and_checkpoint_advances(direct_app, httpx
             return MockResponse({1: 403, 3: 503}[index], text=TOKEN)
         return MockResponse(201, json={"_time": "now", "finding_id": str(index)})
 
-    route = httpx2_mock.post(ENDPOINT).mock(side_effect=respond)
+    route = respx_mock.post(ENDPOINT).mock(side_effect=respond)
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -611,7 +611,7 @@ def test_partial_failures_are_reported_and_checkpoint_advances(direct_app, httpx
 def test_failed_emails_are_skipped_and_not_replayed_on_next_poll(
     direct_app,
     poll_attachments,
-    httpx2_mock,
+    respx_mock,
     mocker,
     monkeypatch,
     with_attachments,
@@ -639,7 +639,7 @@ def test_failed_emails_are_skipped_and_not_replayed_on_next_poll(
             return MockResponse(failure, text=TOKEN)
         return MockResponse(201, json={"_time": "now", "finding_id": str(index)})
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -701,7 +701,7 @@ def test_tls_failure_reason_is_in_poll_results_and_warning(
 @pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.parametrize("limit", [0, 3])
 def test_rejected_email_batch_does_not_block_later_mail(
-    direct_app, httpx2_mock, mocker, monkeypatch, capsys, is_async, limit
+    direct_app, respx_mock, mocker, monkeypatch, capsys, is_async, limit
 ):
     app = direct_app
     saved = {}
@@ -722,7 +722,7 @@ def test_rejected_email_batch_does_not_block_later_mail(
             return MockResponse(422, text=TOKEN)
         return MockResponse(201, json={"_time": "now", "finding_id": str(index)})
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
 
     def emails():
         state = app.asset.ingest_state
@@ -771,7 +771,7 @@ def test_rejected_email_batch_does_not_block_later_mail(
 @pytest.mark.parametrize("is_async", [False, True])
 def test_handler_failure_preserves_previous_batch_checkpoint(
     direct_app,
-    httpx2_mock,
+    respx_mock,
     mocker,
     monkeypatch,
     is_async,
@@ -786,7 +786,7 @@ def test_handler_failure_preserves_previous_batch_checkpoint(
     state = AssetState(app.actions_manager, "ingest", "1", encrypted=False)
     app.asset._ingest_state = state
     monkeypatch.setattr(app.soar_client, "MAX_BULK_FINDINGS", 2)
-    httpx2_mock.post(ENDPOINT).respond(
+    respx_mock.post(ENDPOINT).respond(
         422 if rejected else 201, json={"_time": "now", "finding_id": "id"}
     )
 
@@ -816,11 +816,11 @@ def test_handler_failure_preserves_previous_batch_checkpoint(
     assert not state.in_transaction
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 @pytest.mark.parametrize("all_invalid", [False, True])
-def test_invalid_items_do_not_abort_poll(direct_app, httpx2_mock, all_invalid):
+def test_invalid_items_do_not_abort_poll(direct_app, respx_mock, all_invalid):
     app = direct_app
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         201, json={"_time": "now", "finding_id": "valid"}
     )
 
@@ -840,7 +840,7 @@ def test_invalid_items_do_not_abort_poll(direct_app, httpx2_mock, all_invalid):
 
 
 def test_invalid_yield_is_skipped_and_checkpoints_source_progress(
-    direct_app, httpx2_mock
+    direct_app, respx_mock
 ):
     app = direct_app
     state = AssetState(app.actions_manager, "ingest", "1")
@@ -853,7 +853,7 @@ def test_invalid_yield_is_skipped_and_checkpoints_source_progress(
 
     assert not poll(OnESPollParams())
     assert state["cursor"] == 1
-    assert not httpx2_mock.calls
+    assert not respx_mock.calls
     assert not state.in_transaction
 
 
@@ -1275,7 +1275,7 @@ def attached_finding(title="mail", names=("email.eml",), *, raw=True):
     ],
 )
 def test_poll_preserves_consumer_flags_before_async_association(
-    direct_app, poll_attachments, httpx2_mock, source, analysis, automation, is_async
+    direct_app, poll_attachments, respx_mock, source, analysis, automation, is_async
 ):
     from soar_sdk.models.finding import FindingEmail
 
@@ -1328,7 +1328,7 @@ def test_poll_preserves_consumer_flags_before_async_association(
         pending_links.extend(associations)
         return "queue-message"
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
     context.bridge.associate_subject_attachments.side_effect = enqueue
 
     def findings():
@@ -1370,7 +1370,7 @@ def test_poll_preserves_consumer_flags_before_async_association(
 
 @pytest.mark.parametrize("link_fails", [False, True])
 def test_poll_upload_create_and_link_preserve_ownership(
-    direct_app, poll_attachments, httpx2_mock, link_fails, caplog
+    direct_app, poll_attachments, respx_mock, link_fails, caplog
 ):
     from pathlib import Path
 
@@ -1402,7 +1402,7 @@ def test_poll_upload_create_and_link_preserve_ownership(
             201, json={"_time": "now", "finding_id": f"finding-{title}"}
         )
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
     items = [
         attached_finding("first", names=("email.eml", "failed.eml")),
         attached_finding("rejected"),
@@ -1454,10 +1454,10 @@ def test_poll_upload_create_and_link_preserve_ownership(
 
 @pytest.mark.parametrize("count", [1, 20, 21, 41])
 def test_poll_attachment_reservations_are_bounded_and_unique(
-    direct_app, poll_attachments, httpx2_mock, count
+    direct_app, poll_attachments, respx_mock, count
 ):
     app = direct_app
-    httpx2_mock.post(ENDPOINT).respond(
+    respx_mock.post(ENDPOINT).respond(
         201, json={"_time": "now", "finding_id": "created"}
     )
 
@@ -1480,7 +1480,7 @@ def test_poll_attachment_reservations_are_bounded_and_unique(
     ["reference", "reservation", "duplicate", "invalid_id", "tempdir", "write"],
 )
 def test_poll_attachment_preparation_failures_still_create_findings(
-    direct_app, poll_attachments, httpx2_mock, mocker, failure
+    direct_app, poll_attachments, respx_mock, mocker, failure
 ):
     from soar_sdk.decorators import _es_poll_attachments as module
 
@@ -1517,7 +1517,7 @@ def test_poll_attachment_preparation_failures_still_create_findings(
         seen.append(json.loads(request.content))
         return MockResponse(201, json={"_time": "now", "finding_id": "created"})
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -1566,7 +1566,7 @@ def test_reference_route_is_trusted_same_origin(direct_app, monkeypatch, route):
 
 
 def test_poll_splits_finding_batches_before_attachment_limit(
-    direct_app, poll_attachments, httpx2_mock
+    direct_app, poll_attachments, respx_mock
 ):
     from uuid import UUID
 
@@ -1574,7 +1574,7 @@ def test_poll_splits_finding_batches_before_attachment_limit(
         index = int(json.loads(request.content)["rule_title"])
         return MockResponse(201, json={"_time": "now", "finding_id": str(index + 1)})
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
 
     @direct_app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -1691,7 +1691,7 @@ def test_poll_composes_upload_and_finding_http_transports(
 
 @pytest.mark.parametrize("first_write_fails", [False, True])
 def test_poll_replaces_local_references_and_selects_last_successful_raw_email(
-    direct_app, poll_attachments, httpx2_mock, mocker, first_write_fails
+    direct_app, poll_attachments, respx_mock, mocker, first_write_fails
 ):
     from pathlib import Path
 
@@ -1715,7 +1715,7 @@ def test_poll_replaces_local_references_and_selects_last_successful_raw_email(
             return write(path, data)
 
         mocker.patch.object(Path, "write_bytes", autospec=True, side_effect=fail_first)
-    route = httpx2_mock.post(ENDPOINT).respond(
+    route = respx_mock.post(ENDPOINT).respond(
         201, json={"_time": "now", "finding_id": "created"}
     )
 
@@ -1746,7 +1746,7 @@ def test_poll_replaces_local_references_and_selects_last_successful_raw_email(
 def test_create_retries_reuse_uploads_and_preserve_finding_identity(
     direct_app,
     poll_attachments,
-    httpx2_mock,
+    respx_mock,
     mocker,
     failure,
     success_on,
@@ -1772,7 +1772,7 @@ def test_create_retries_reuse_uploads_and_preserve_finding_identity(
             return MockResponse(failure, text=TOKEN)
         return MockResponse(201, json={"_time": "now", "finding_id": title + "-id"})
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
 
     @app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -1824,7 +1824,7 @@ def test_create_retries_reuse_uploads_and_preserve_finding_identity(
 
 
 def test_keyed_poll_reuses_finding_after_lost_response_and_manual_rerun(
-    direct_app, httpx2_mock, mocker
+    direct_app, respx_mock, mocker
 ):
     client = direct_app.soar_client
     asset = mocker.patch.object(client, "get_asset_id", return_value="asset-1")
@@ -1843,7 +1843,7 @@ def test_keyed_poll_reuses_finding_after_lost_response_and_manual_rerun(
                 raise httpx2.ReadTimeout("Response lost after write")
         return MockResponse(201, json={"_time": "now", "finding_id": stored[key]})
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
 
     @direct_app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:
@@ -1863,11 +1863,11 @@ def test_keyed_poll_reuses_finding_after_lost_response_and_manual_rerun(
     assert attempts[-1] != attempts[0]
 
 
-def test_successful_create_retry_commits_checkpoint(direct_app, httpx2_mock):
+def test_successful_create_retry_commits_checkpoint(direct_app, respx_mock):
     app = direct_app
     state = AssetState(app.actions_manager, "ingest", "1")
     app.asset._ingest_state = state
-    route = httpx2_mock.post(ENDPOINT).mock(
+    route = respx_mock.post(ENDPOINT).mock(
         side_effect=[
             MockResponse(429),
             MockResponse(201, json={"_time": "now", "finding_id": "recovered"}),
@@ -1888,9 +1888,9 @@ def test_successful_create_retry_commits_checkpoint(direct_app, httpx2_mock):
 
 @pytest.mark.parametrize("status", [400, 401, 403, 422, 201])
 def test_create_retry_stops_on_non_retryable_error(
-    direct_app, httpx2_mock, mocker, status
+    direct_app, respx_mock, mocker, status
 ):
-    route = httpx2_mock.post(ENDPOINT).mock(
+    route = respx_mock.post(ENDPOINT).mock(
         side_effect=[
             MockResponse(429),
             MockResponse(status, json={"invalid": "response"}),
@@ -1909,7 +1909,7 @@ def test_create_retry_stops_on_non_retryable_error(
     sleep.assert_called_once_with(1)
 
 
-def test_create_retries_remap_changing_subset_indexes(direct_app, httpx2_mock):
+def test_create_retries_remap_changing_subset_indexes(direct_app, respx_mock):
     calls = []
     attempts = {title: 0 for title in ("first", "second", "third")}
 
@@ -1923,7 +1923,7 @@ def test_create_retries_remap_changing_subset_indexes(direct_app, httpx2_mock):
             return MockResponse(503)
         return MockResponse(201, json={"_time": "now", "finding_id": title})
 
-    httpx2_mock.post(ENDPOINT).mock(side_effect=create)
+    respx_mock.post(ENDPOINT).mock(side_effect=create)
 
     @direct_app.on_es_poll()
     def poll(params: OnESPollParams) -> Generator[Finding, int | None]:

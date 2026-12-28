@@ -1,6 +1,8 @@
 __lazy_modules__ = {
     "logging",
     "packaging.version",
+    "pydantic",
+    "pydantic_core",
     "soar_sdk.colors",
     "soar_sdk.compat",
     "soar_sdk.shims.phantom.install_info",
@@ -9,9 +11,11 @@ __lazy_modules__ = {
 }
 
 import logging
-from typing import Any
+from typing import Any, get_args
 
 from packaging.version import Version
+from pydantic import BaseModel, ValidationError
+from pydantic_core import ErrorType
 
 from soar_sdk.colors import ANSIColor
 from soar_sdk.compat import remove_when_soar_newer_than
@@ -20,6 +24,30 @@ from soar_sdk.shims.phantom.ph_ipc import ph_ipc
 
 PROGRESS_LEVEL = 25
 logging.addLevelName(PROGRESS_LEVEL, "PROGRESS")
+
+
+def format_validation_error(error: Exception, model: type[BaseModel]) -> str:
+    """Summarize validation errors using only declared fields and standard codes."""
+    if not isinstance(error, ValidationError):
+        return type(error).__name__
+
+    fields = set(model.model_fields)
+    fields.update(
+        field.alias for field in model.model_fields.values() if field.alias is not None
+    )
+    standard_codes = get_args(ErrorType)
+    details = []
+    for detail in error.errors(
+        include_input=False, include_context=False, include_url=False
+    ):
+        # Nested locations can contain keys from the input.
+        location = next(iter(detail["loc"]), "")
+        field_name = location if location in fields else "input"
+        code = detail["type"]
+        details.append(
+            f"{field_name} ({code if code in standard_codes else 'invalid'})"
+        )
+    return "\n".join(details)
 
 
 class ColorFilter(logging.Filter):

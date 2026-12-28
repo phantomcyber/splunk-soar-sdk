@@ -9,8 +9,60 @@ Increments to the major version number imply a breaking change, to the minor
 version imply a new feature, and to the patch version imply a non-breaking
 bugfix.
 
-.. dropdown:: SDK 9
+.. dropdown:: SDK 10
    :open:
+
+   .. rubric:: 10.1.2 (2026-12-23)
+
+   * Fix: Use the SOAR CA bundle for TLS clients created during SDK actions when no
+     explicit CA file or directory is configured.
+
+   .. rubric:: 10.1.1 (2026-12-15)
+
+   * Fix: Pass the action name and app run ID to Vault when saving email
+     attachments so ingestion can create Vault artifacts.
+
+   * Fix: Run email ingestion automation once after all artifacts and attachments are saved. Set ``run_automation`` to ``False`` in the email processor configuration to suppress it.
+
+   .. rubric:: 10.1.0 (2026-12-11)
+
+   * Feature: Add opt-in OAuth password-grant support for connectors that integrate with legacy providers.
+
+   * Fix: Preserve password fields (including legacy ``encrypted`` fields), action
+     names, app display names, and configuration categories during
+     ``soarapps convert``. Conversion reuses the light logo when a dark logo is
+     unspecified, warns about unsupported Python versions and missing categories,
+     and generates numeric fields as ``int``. Use ``float`` in the generated model
+     for fields that accept fractions.
+
+   * Fix: Use configured uv index and .netrc credentials when downloading locked dependencies for an app package.
+
+   * Fix: Keep secret values out of webhook request and validation diagnostics, and redact sensitive action parameters in CLI logs.
+
+   * Fix: Use SDK-generated paths for offline Vault attachments, preserve original
+     filenames as display names, and retain binary content byte for byte.
+
+   .. rubric:: 10.0.0 (2026-12-07)
+
+   **Breaking changes:**
+
+   * Feature: Breaking: Direct ES finding creation now uses the ingestion bundle's
+     gateway transport when the bundle offers one. In that mode
+     ``OnESPollParams.access_token`` is ``None`` instead of a ``SecretStr``, and
+     ``OnESPollParams.base_url`` is the bundle-provided Splunkd origin rather than the
+     credential's endpoint, because the sandbox no longer holds an ES credential. To
+     migrate, create findings with ``soar.create_finding`` or
+     ``soar.create_findings_bulk``; connector-owned direct ES calls that need the old
+     token have no SDK-side replacement in gateway mode. The gateway rejects findings
+     whose serialized request body exceeds 1 MiB with HTTP 413, reported as a
+     validation failure that is not retried (the same status can also follow a write
+     that already ran). Gateway ``502`` and ``504`` responses are reported as
+     ``FindingTimeoutError``, an unknown outcome. Classic SOAR, older bundles and
+     bundles without the gateway keep their existing behavior. Releases that contain
+     the ``soar_sdk.apis.ES_RUNTIME_TRANSPORT_PROTOCOL`` marker are the first to use the
+     gateway transport.
+
+.. dropdown:: SDK 9
 
    .. rubric:: 9.0.1 (2026-12-03)
 

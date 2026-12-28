@@ -109,14 +109,13 @@ class AppRenderer:
             ],
             level=0,
         )
-        yield ast.ImportFrom(
-            module="soar_sdk.asset",
-            names=[
-                ast.alias(name="BaseAsset", asname=None),
-                ast.alias(name="AssetField", asname=None),
-            ],
-            level=0,
-        )
+        asset_imports = [ast.alias(name="BaseAsset"), ast.alias(name="AssetField")]
+        if any(
+            isinstance(node, ast.Name) and node.id == "FieldCategory"
+            for node in ast.walk(self.context.asset_cls)
+        ):
+            asset_imports.append(ast.alias(name="FieldCategory"))
+        yield ast.ImportFrom(module="soar_sdk.asset", names=asset_imports, level=0)
         yield ast.ImportFrom(
             module="soar_sdk.logging",
             names=[ast.alias(name="getLogger", asname=None)],

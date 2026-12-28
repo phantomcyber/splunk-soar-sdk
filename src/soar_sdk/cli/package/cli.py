@@ -15,6 +15,7 @@ __lazy_modules__ = {
     "soar_sdk.cli.package.utils",
     "soar_sdk.cli.path_utils",
     "soar_sdk.meta.dependencies",
+    "soar_sdk.meta.dependencies.index_auth",
     "soar_sdk.paths",
     "tarfile",
     "time",
@@ -50,6 +51,11 @@ from soar_sdk.cli.package.utils import (
 )
 from soar_sdk.cli.path_utils import context_directory
 from soar_sdk.meta.dependencies import DependencyWheel
+from soar_sdk.meta.dependencies.index_auth import (
+    MissingIndexCredentialsError,
+    RegistryAuth,
+    UvIndexAuth,
+)
 from soar_sdk.paths import (
     APP_LICENSE,
     APP_NOTICE,
@@ -63,7 +69,9 @@ package = typer.Typer()
 console = Console()  # For printing lots of pretty colors and stuff
 
 
-async def collect_all_wheels(wheels: list[DependencyWheel]) -> list[tuple[str, bytes]]:
+async def collect_all_wheels(
+    wheels: list[DependencyWheel], index_auth: UvIndexAuth
+) -> list[tuple[str, bytes]]:
     """Asynchronously collect all wheels from the given list of DependencyWheel objects.
 
     Downloads/builds each unique wheel once while updating every DependencyWheel instance
@@ -74,6 +82,10 @@ async def collect_all_wheels(wheels: list[DependencyWheel]) -> list[tuple[str, b
         key = hash(wheel)
         dedupe_map.setdefault(key, []).append(wheel)
 
+    auth_by_registry = {
+        registry: index_auth.for_registry(registry)
+        for registry in dict.fromkeys(wheel.registry for wheel in wheels)
+    }
     progress = tqdm(
         total=len(dedupe_map),
         desc="Downloading wheels",
@@ -83,10 +95,10 @@ async def collect_all_wheels(wheels: list[DependencyWheel]) -> list[tuple[str, b
     )
 
     async def collect_from_wheel(
-        cache_key: int, wheel: DependencyWheel
+        cache_key: int, wheel: DependencyWheel, auth: RegistryAuth | None
     ) -> tuple[int, list[tuple[str, bytes]]]:
         result: list[tuple[str, bytes]] = []
-        async for path, data in wheel.collect_wheels():  # pragma: no cover
+        async for path, data in wheel.collect_wheels(auth=auth):  # pragma: no cover
             result.append((path, data))
         progress.update(1)
         return cache_key, result
@@ -94,7 +106,9 @@ async def collect_all_wheels(wheels: list[DependencyWheel]) -> list[tuple[str, b
     with contextlib.closing(progress):
         gathered_results = await asyncio.gather(
             *(
-                collect_from_wheel(key, wheel_group[0])
+                collect_from_wheel(
+                    key, wheel_group[0], auth_by_registry[wheel_group[0].registry]
+                )
                 for key, wheel_group in dedupe_map.items()
             )
         )
@@ -157,6 +171,19 @@ def build(
         output_file = output_file.resolve()
         console.print(f"[blue]Output file:[/] {output_file}")
 
+    try:
+        index_auth = UvIndexAuth(project_context)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        httpx2.InvalidURL,
+    ):
+        # A configuration error or its traceback may contain an index URL with credentials.
+        raise typer.BadParameter("Could not read uv index configuration") from None
+
     with context_directory(project_context):
         app_meta = ManifestProcessor("manifest.json", ".").build(
             is_sdk_locally_built=with_sdk_wheel_from is not None
@@ -176,18 +203,18 @@ def build(
                 return t
             return None
 
+        all_wheels = (
+            app_meta.pip313_dependencies.wheel + app_meta.pip315_dependencies.wheel
+        )
+        console.print(
+            f"[yellow]Collecting [bold]{len(all_wheels)}[/bold] wheel{'' if len(set(all_wheels)) == 1 else 's'} for package[/]"
+        )
+        try:
+            wheel_data = asyncio.run(collect_all_wheels(all_wheels, index_auth))
+        except MissingIndexCredentialsError as exc:
+            raise typer.BadParameter(str(exc)) from None
+
         with tarfile.open(output_file, "w:gz") as app_tarball:
-            # Collect all wheels from both Python versions
-            all_wheels = (
-                app_meta.pip313_dependencies.wheel + app_meta.pip315_dependencies.wheel
-            )
-
-            # Run the async collection function within an event loop
-            console.print(
-                f"[yellow]Collecting [bold]{len(all_wheels)}[/bold] wheel{'' if len(set(all_wheels)) == 1 else 's'} for package[/]"
-            )
-            wheel_data = asyncio.run(collect_all_wheels(all_wheels))
-
             # Add all collected wheel data to the tarball
             for path, data in tqdm(
                 wheel_data,

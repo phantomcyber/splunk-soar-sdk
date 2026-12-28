@@ -1,6 +1,8 @@
+import hashlib
 import json
 import tarfile
 from pathlib import Path
+from shutil import copytree
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlparse
 
@@ -92,7 +94,7 @@ def set_up_install_request_responses(mocked_session):
     return mock_get, mock_post
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_install_command(mock_install_client, app_tarball: Path):
     result = runner.invoke(
         package,
@@ -120,7 +122,7 @@ def test_install_command(mock_install_client, app_tarball: Path):
     )
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_install_username_prompt_password_env_var(
     mock_install_client, app_tarball: Path, monkeypatch
 ):
@@ -137,7 +139,7 @@ def test_install_username_prompt_password_env_var(
     assert result.exit_code == 0
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_install_username_password_env_vars(
     mock_install_client, app_tarball: Path, monkeypatch
 ):
@@ -160,7 +162,7 @@ def test_install_username_password_env_vars(
     )
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_install_with_ph_auth_token(
     mock_install_client, app_tarball: Path, monkeypatch
 ):
@@ -184,7 +186,7 @@ def test_install_with_ph_auth_token(
     )
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_install_with_soar_instance_env_var(
     mock_install_client, app_tarball: Path, monkeypatch
 ):
@@ -246,14 +248,14 @@ def test_install_tls_verification(
 
 
 @pytest.mark.asyncio
-async def test_token_session_csrf_token_missing(httpx2_mock):
-    httpx2_mock.get("https://10.1.23.4/").respond(status_code=200)
+async def test_token_session_csrf_token_missing(respx_mock):
+    respx_mock.get("https://10.1.23.4/").respond(status_code=200)
     with pytest.raises(RuntimeError, match="Could not obtain CSRF token"):
         async with phantom_get_token_session("https://10.1.23.4", "some_token"):
             pass
 
 
-@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.respx(assert_all_called=False)
 def test_install_command_with_post_error(mock_install_client, app_tarball: Path):
     mock_install_client.post("app_install").respond(
         json={"status": "failed"}, status_code=403
@@ -286,8 +288,8 @@ def test_install_app_tarball_not_file():
 
 
 @pytest.mark.asyncio
-async def test_csrf_token_missing(httpx2_mock):
-    httpx2_mock.get("https://10.1.23.4/").respond(status_code=200)
+async def test_csrf_token_missing(respx_mock):
+    respx_mock.get("https://10.1.23.4/").respond(status_code=200)
     with pytest.raises(RuntimeError, match="Could not obtain CSRF token"):
         async with phantom_get_login_session("https://10.1.23.4", "admin", "password"):
             pass
@@ -625,8 +627,110 @@ def test_package_build_fetches_from_custom_index(
     assert wheel_resp_mock.called
 
 
+@pytest.mark.parametrize("credentials", ["index-url", "netrc", "missing"])
+def test_package_build_enforces_locked_private_index_authentication(
+    respx_mock, sdist_build_mock, tmp_path, monkeypatch, mocker, credentials
+):
+    example_app = tmp_path / "authenticated_index_app"
+    copytree(Path("tests/example_app"), example_app)
+    lockfile = example_app / "uv.lock"
+    locked = toml.loads(lockfile.read_text())
+    artifact_content = b"test dependency wheel"
+    artifact_hash = f"sha256:{hashlib.sha256(artifact_content).hexdigest()}"
+    for dependency in locked["package"]:
+        for wheel in dependency.get("wheels", []):
+            wheel["hash"] = artifact_hash
+        if dependency["name"] == "annotated-types":
+            dependency["source"]["registry"] = "https://registry.example.org/simple/"
+            wheel = dependency["wheels"][0]
+            wheel_name = wheel["url"].rsplit("/", 1)[1]
+            private_url = f"https://registry.example.org/artifacts/{wheel_name}"
+            wheel["url"] = private_url
+    lockfile.write_text(toml.dumps(locked))
+
+    system_config = tmp_path / "system" / "uv" / "uv.toml"
+    system_config.parent.mkdir(parents=True)
+    netrc_file = tmp_path / "credentials.netrc"
+    userinfo = "user:pass@" if credentials == "index-url" else ""
+    auth_policy = 'authenticate = "always"\n' if credentials == "missing" else ""
+    system_config.write_text(
+        f'[[index]]\nurl = "https://{userinfo}registry.example.org/simple"\n'
+        f"{auth_policy}"
+        '[[index]]\nurl = "https://unused.example.org/simple"\n'
+        'authenticate = "always"\n'
+    )
+    if credentials == "netrc":
+        netrc_file.write_text("machine registry.example.org login user password pass\n")
+        netrc_file.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc_file))
+    monkeypatch.setenv("XDG_CONFIG_DIRS", str(system_config.parent.parent))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user"))
+    monkeypatch.delenv("UV_CONFIG_FILE", raising=False)
+    monkeypatch.delenv("UV_NO_CONFIG", raising=False)
+
+    if credentials != "missing":
+        private_route = respx_mock.get(
+            private_url, headers__contains={"Authorization": "Basic dXNlcjpwYXNz"}
+        ).respond(content=artifact_content)
+        if credentials == "netrc":
+            respx_mock.get(private_url).respond(status_code=401)
+        public_route = respx_mock.get(url__regex=r".+/.+\.whl").respond(
+            content=artifact_content
+        )
+    output = tmp_path / "app.tgz"
+    sdk_wheel = tmp_path / f"splunk_soar_sdk-{__version__}-py3-none-any.whl"
+    sdk_wheel.write_bytes(b"test SDK wheel")
+
+    send = mocker.spy(httpx2.AsyncClient, "send")
+    result = runner.invoke(
+        package,
+        [
+            "build",
+            str(example_app),
+            "--output-file",
+            str(output),
+            "--with-sdk-wheel-from",
+            str(sdk_wheel),
+        ],
+    )
+
+    if credentials == "missing":
+        send.assert_not_called()
+        assert not output.exists()
+        assert result.exit_code == 2
+        assert "A locked package index requires credentials" in result.stderr
+        assert "registry.example.org" not in result.stderr
+        return
+
+    assert result.exit_code == 0, result.exception
+    assert private_route.call_count == 1
+    assert all(
+        "Authorization" not in call.request.headers for call in public_route.calls
+    )
+    with tarfile.open(output) as archive:
+        packaged_wheel = next(
+            path for path in archive.getnames() if path.endswith(f"/{wheel_name}")
+        )
+        assert archive.extractfile(packaged_wheel).read() == artifact_content
+
+
+def test_package_build_reports_invalid_uv_config_without_disclosing_credentials(
+    tmp_path, monkeypatch
+):
+    config = tmp_path / "uv.toml"
+    config.write_text('[[index]]\nurl = "https://user:secret@registry.example.org')
+    monkeypatch.setenv("UV_CONFIG_FILE", str(config))
+    monkeypatch.delenv("UV_NO_CONFIG", raising=False)
+
+    result = runner.invoke(package, ["build", str(tmp_path)])
+
+    assert result.exit_code == 2
+    assert "Could not read uv index configuration" in result.stderr
+    assert "secret" not in result.stderr
+
+
 def test_package_build_fails_with_clear_error_on_fetch_failure(
-    httpx2_mock, tmp_path: Path
+    respx_mock, tmp_path: Path
 ):
     """Test that package building produces a comprehensible error when wheel fetching fails.
 
@@ -637,7 +741,7 @@ def test_package_build_fails_with_clear_error_on_fetch_failure(
     example_app = Path.cwd() / "tests/example_app"
 
     # Mock wheel downloads to return 403 Forbidden
-    wheel_route = httpx2_mock.get(url__regex=r".+/.+\.whl")
+    wheel_route = respx_mock.get(url__regex=r".+/.+\.whl")
     wheel_route.respond(
         status_code=403, json={"error": "Forbidden - authentication required"}
     )
@@ -664,7 +768,7 @@ def test_package_build_fails_with_clear_error_on_fetch_failure(
 
 
 def test_package_build_fails_with_clear_error_on_connection_timeout(
-    httpx2_mock, tmp_path: Path
+    respx_mock, tmp_path: Path
 ):
     """Test that package building produces a clear error when connection times out.
 
@@ -674,7 +778,7 @@ def test_package_build_fails_with_clear_error_on_connection_timeout(
     example_app = Path.cwd() / "tests/example_app"
 
     # Mock wheel downloads to raise a timeout error
-    wheel_route = httpx2_mock.get(url__regex=r".+/.+\.whl")
+    wheel_route = respx_mock.get(url__regex=r".+/.+\.whl")
     wheel_route.side_effect = httpx2.ReadTimeout("Connection timed out")
 
     with (

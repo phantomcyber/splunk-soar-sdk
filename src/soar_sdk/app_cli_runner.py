@@ -8,6 +8,7 @@ __lazy_modules__ = {
     "pydantic",
     "soar_sdk.abstract",
     "soar_sdk.app",
+    "soar_sdk.field_utils",
     "soar_sdk.input_spec",
     "soar_sdk.logging",
     "soar_sdk.shims.phantom_common.app_interface.app_interface",
@@ -35,8 +36,9 @@ from urllib.parse import parse_qs, urlparse
 from pydantic import ValidationError
 
 from soar_sdk.abstract import SOARClientAuth
+from soar_sdk.field_utils import parse_json_schema_extra
 from soar_sdk.input_spec import ActionParameter, AppConfig, InputSpecification, SoarAuth
-from soar_sdk.logging import PhantomLogger
+from soar_sdk.logging import PhantomLogger, format_validation_error
 from soar_sdk.shims.phantom_common.app_interface.app_interface import SoarRestClient
 from soar_sdk.shims.phantom_common.encryption.encryption_manager_factory import (
     platform_encryption_backend,
@@ -219,8 +221,9 @@ class AppCliRunner:
             try:
                 param = chosen_action.params_class.model_validate(params_json)
             except Exception as e:
+                details = format_validation_error(e, chosen_action.params_class)
                 root_parser.error(
-                    f"Unable to parse parameter JSON file {params_file}:\n{e}"
+                    f"Unable to parse parameter JSON file {params_file}:\n{details}"
                 )
 
             parameter_list.append(ActionParameter(**param.model_dump()))
@@ -260,7 +263,10 @@ class AppCliRunner:
                 )
                 input_data.soar_auth = auth
             except ValidationError as e:
-                root_parser.error(f"Provided soar auth arguments are invalid: {e}.")
+                details = format_validation_error(e, SoarAuth)
+                root_parser.error(
+                    f"Provided SOAR auth arguments are invalid:\n{details}"
+                )
 
         args.raw_input_data = input_data.model_dump_json()
 
@@ -282,10 +288,16 @@ class AppCliRunner:
         for header in args.header or []:
             if "=" not in header:
                 root_parser.error(
-                    f"Invalid header format: {header}. Expected format is HEADER=VALUE."
+                    "Invalid header format. Expected format is HEADER=VALUE."
                 )
             h_key, h_value = header.split("=", 1)
             headers[h_key] = h_value
+
+        try:
+            asset = self.app.asset_cls.model_validate(asset_json)
+        except ValueError as e:
+            details = format_validation_error(e, self.app.asset_cls)
+            root_parser.error(f"Unable to validate webhook asset:\n{details}")
 
         soar_base_url = args.soar_url or "https://example.com"
         soar_auth_token = ""
@@ -305,12 +317,12 @@ class AppCliRunner:
             path_parts=path_parts,
             query=query,
             body=args.data,
-            asset=self.app.asset_cls.model_validate(asset_json),
+            asset=asset,
             soar_base_url=soar_base_url,
             soar_auth_token=soar_auth_token,
             asset_id=args.asset_id,
         )
-        print(f"Parsed webhook request: {args.webhook_request}")
+        print(f"Parsed webhook request: method={args.method}, asset_id={args.asset_id}")
 
     def run(self, argv: list[str] | None = None) -> None:
         """Run the app CLI."""
@@ -319,9 +331,21 @@ class AppCliRunner:
         logger = PhantomLogger()
 
         if input_data := getattr(args, "raw_input_data", None):
+            action: Action = args.action
+            sensitive_keys = {
+                key
+                for name, field in action.meta.parameters.model_fields.items()
+                if parse_json_schema_extra(field.json_schema_extra).get("sensitive")
+                for key in (name, field.alias, field.serialization_alias)
+                if key is not None
+            }
             self.app.handle(input_data)
             for result in self.app.actions_manager.get_action_results():
-                params_pretty = json.dumps(result.param, indent=2, ensure_ascii=False)
+                logged_params = {
+                    key: "<redacted>" if key in sensitive_keys else value
+                    for key, value in result.get_param().items()
+                }
+                params_pretty = json.dumps(logged_params, indent=2, ensure_ascii=False)
                 data_pretty = json.dumps(
                     result.get_data(), indent=2, ensure_ascii=False
                 )
