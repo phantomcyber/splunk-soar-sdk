@@ -1,17 +1,17 @@
 [project]
-name = "{{ name }}"
-version = "{{ version }}"
-description = "{{ description }}"
-license = "{{ copyright }}"
-requires-python = "{{ requires_python }}"
+name = {{ toml_value(name) }}
+version = {{ toml_value(version) }}
+description = {{ toml_value(description) }}
+license = {{ toml_value(copyright) }}
+requires-python = {{ toml_value(requires_python) }}
 authors = [
     {% for author in authors %}
-    { name = "{{ author }}" },
+    { name = {{ toml_value(author) }} },
     {% endfor %}
 ]
 dependencies = [
     {% for dependency in dependencies %}
-    "{{ dependency }}",
+    {{ toml_value(dependency) }},
     {% endfor %}
 ]
 
@@ -32,7 +32,7 @@ dev = [
 ]
 
 [[tool.uv.index]]
-url = "{{ uv_index }}"
+url = {{ toml_value(uv_index) }}
 
 [tool.uv]
 environments = [

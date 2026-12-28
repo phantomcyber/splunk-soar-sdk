@@ -2,9 +2,12 @@ __lazy_modules__ = {
     "dataclasses",
     "soar_sdk.code_renderers.renderer",
     "soar_sdk.compat",
+    "toml.encoder",
 }
 
 import dataclasses
+
+from toml.encoder import TomlEncoder
 
 from soar_sdk.code_renderers.renderer import Renderer
 from soar_sdk.compat import PythonVersion
@@ -51,5 +54,7 @@ class TomlRenderer(Renderer[TomlContext]):
             str: The rendered content for the pyproject.toml file.
         """
         template = self.jinja_env.get_template("pyproject.toml.jinja")
-        rendered_content = template.render(self.context.to_dict())
+        rendered_content = template.render(
+            self.context.to_dict(), toml_value=TomlEncoder().dump_value
+        )
         return rendered_content

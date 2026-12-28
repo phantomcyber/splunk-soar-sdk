@@ -14,7 +14,7 @@ __lazy_modules__ = {
 
 import itertools
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Literal, NotRequired
+from typing import Any, ClassVar, Literal, NotRequired
 
 from pydantic import (
     BaseModel,
@@ -109,6 +109,7 @@ class OutputFieldSpecification(TypedDict):
     example_values: NotRequired[Sequence[str | int | float | bool]]
     column_name: NotRequired[str]
     column_order: NotRequired[int]
+    value_list: NotRequired[Sequence[str | int | float | bool]]
 
 
 def OutputField(
@@ -116,6 +117,8 @@ def OutputField(
     example_values: Sequence[str | int | float | bool] | None = None,
     alias: str | None = None,
     column_name: str | None = None,
+    datapath: str | None = None,
+    value_list: Sequence[str | int | float | bool] | None = None,
 ) -> Any:  # noqa: ANN401
     """Define metadata for an action output field.
 
@@ -130,6 +133,8 @@ def OutputField(
             in documentation and for testing/validation purposes.
         alias: Optional alternative name for the field when serialized.
         column_name: Optional name for the field when displayed in a table.
+        datapath: Explicit SOAR datapath for an existing result field.
+        value_list: Optional set of values to advertise for this datapath.
 
     Note:
         Column name and order must be set together, if one is set but the other is not, an error will be raised.
@@ -152,6 +157,11 @@ def OutputField(
         json_schema_extra["examples"] = example_values
     if column_name is not None:
         json_schema_extra["column_name"] = column_name
+
+    if datapath is not None:
+        json_schema_extra["datapath"] = datapath
+    if value_list is not None:
+        json_schema_extra["value_list"] = value_list
 
     return Field(
         default=None,
@@ -191,6 +201,8 @@ class ActionOutput(BaseModel):
 
     # Allow instantiation with both field names and aliases for backward compatibility
     model_config = ConfigDict(populate_by_name=True)
+    # Set to False when only explicitly declared result datapaths should be advertised.
+    include_result_metadata: ClassVar[bool] = True
 
     @model_validator(mode="before")
     @classmethod
@@ -258,7 +270,8 @@ class ActionOutput(BaseModel):
                 allow_list=True,
             )
 
-            datapath = (
+            json_schema_extra = parse_json_schema_extra(field.json_schema_extra)
+            datapath = json_schema_extra.get("datapath") or (
                 parent_datapath + f".{field_name}" + (".*" * normalized.list_depth)
             )
 
@@ -280,15 +293,18 @@ class ActionOutput(BaseModel):
                 data_path=datapath, data_type=type_name
             )
 
-            json_schema_extra = parse_json_schema_extra(field.json_schema_extra)
-
             if cef_types := json_schema_extra.get("cef_types"):
                 schema_field["contains"] = cef_types
-            if examples := json_schema_extra.get("examples"):
+            examples = json_schema_extra.get("examples")
+            if json_schema_extra.get("datapath") and examples is not None:
+                schema_field["example_values"] = examples
+            elif field_type is bool:
+                schema_field["example_values"] = [True, False]
+            elif examples:
                 schema_field["example_values"] = examples
 
-            if field_type is bool:
-                schema_field["example_values"] = [True, False]
+            if "value_list" in json_schema_extra:
+                schema_field["value_list"] = json_schema_extra["value_list"]
 
             column_name = json_schema_extra.get("column_name")
 

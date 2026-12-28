@@ -12,6 +12,7 @@ __lazy_modules__ = {
     "rich.console",
     "rich.panel",
     "soar_sdk.cli.manifests.processors",
+    "soar_sdk.cli.package.resources",
     "soar_sdk.cli.package.utils",
     "soar_sdk.cli.path_utils",
     "soar_sdk.meta.dependencies",
@@ -44,6 +45,11 @@ from rich.panel import Panel
 from tqdm import tqdm
 
 from soar_sdk.cli.manifests.processors import ManifestProcessor
+from soar_sdk.cli.package.resources import (
+    add_static_resources,
+    validate_archive_root,
+    validate_static_resources,
+)
 from soar_sdk.cli.package.utils import (
     phantom_get_login_session,
     phantom_get_token_session,
@@ -146,6 +152,12 @@ def build(
             help="Optional path to an SDK wheel to include",
         ),
     ] = None,
+    static_resource: Annotated[
+        list[Path] | None,
+        typer.Option(
+            help="Include a project-relative file at its original archive path."
+        ),
+    ] = None,
 ) -> None:
     """Build a SOAR app package in TGZ format.
 
@@ -153,12 +165,14 @@ def build(
         project_context: Path to the app project directory
         output_file: Path where the app TGZ should be created
         with_sdk_wheel_from: Optional path in which to find a wheel for this SDK
+        static_resource: Additional project-relative paths to include in the archive
     Options:
         --output-file, -o: Path where the packaged app will be saved
     """
     # Start timing the build process
     start_time = time.time()
     project_context = project_context.resolve()
+    resources = validate_static_resources(project_context, static_resource or [])
     if with_sdk_wheel_from:
         with_sdk_wheel_from = with_sdk_wheel_from.resolve()
 
@@ -188,7 +202,7 @@ def build(
         app_meta = ManifestProcessor("manifest.json", ".").build(
             is_sdk_locally_built=with_sdk_wheel_from is not None
         )
-        app_name = app_meta.name
+        app_name = validate_archive_root(app_meta.name)
 
         if output_file is None:
             output_file = cwd / f"{app_name}.tgz"
@@ -228,8 +242,8 @@ def build(
                 app_tarball.addfile(info, BytesIO(data))
 
             console.print("Adding app files to package")
-            app_tarball.add(app_meta.logo, f"{app_name}/{app_meta.logo}")
-            app_tarball.add(app_meta.logo_dark, f"{app_name}/{app_meta.logo_dark}")
+            for logo in dict.fromkeys((app_meta.logo, app_meta.logo_dark)):
+                app_tarball.add(logo, f"{app_name}/{logo}")
             app_tarball.add(
                 "src", f"{app_name}/src", recursive=True, filter=filter_source_files
             )
@@ -286,6 +300,8 @@ def build(
                 )
                 app_meta.pip313_dependencies.wheel.append(wheel_entry)
                 app_meta.pip315_dependencies.wheel.append(wheel_entry)
+
+            add_static_resources(app_tarball, project_context, app_name, resources)
 
             console.print("Writing manifest")
             manifest_json = json.dumps(app_meta.to_json_manifest(), indent=4).encode()
